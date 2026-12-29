@@ -2,28 +2,28 @@ const STORAGE_KEYS = {
   library: 'mr_library',
   progress: 'mr_progress',
   settings: 'mr_settings',
-  source: 'mr_source',
+  source: 'mr_source_v2',
 };
 
 const FALLBACK_SOURCES = [
   {
-    id: 'metruyenchu',
-    name: 'MeTruyenChu',
+    id: 'truyenfull',
+    name: 'TruyenFull',
     filters: [
       { type: 'danh-sach', slug: 'truyen-hot', name: 'Truyện Hot' },
       { type: 'danh-sach', slug: 'truyen-full', name: 'Truyện Full' },
+      { type: 'danh-sach', slug: 'truyen-moi', name: 'Truyện Mới' },
       { type: 'the-loai', slug: 'tien-hiep', name: 'Tiên Hiệp' },
       { type: 'the-loai', slug: 'huyen-huyen', name: 'Huyền Huyễn' },
-      { type: 'the-loai', slug: 'do-thi', name: 'Đô Thị' },
       { type: 'the-loai', slug: 'ngon-tinh', name: 'Ngôn Tình' },
-      { type: 'the-loai', slug: 'he-thong', name: 'Hệ Thống' },
+      { type: 'the-loai', slug: 'do-thi', name: 'Đô Thị' },
     ],
   },
-  { id: 'truyenyy', name: 'TruyenYY', filters: [] },
   { id: 'truyenhh', name: 'TruyenHH', filters: [] },
   { id: 'truyentv', name: 'TruyenTV', filters: [] },
-  { id: 'truyenfull', name: 'TruyenFull', filters: [] },
   { id: 'sstruyen', name: 'SSTruyen', filters: [] },
+  { id: 'metruyenchu', name: 'MeTruyenChu', filters: [] },
+  { id: 'truyenyy', name: 'TruyenYY', filters: [] },
 ];
 
 const THEMES = {
@@ -79,8 +79,8 @@ function writeStore(key, value) {
 }
 
 function getActiveSource() {
-  const saved = readStore(STORAGE_KEYS.source, 'metruyenchu');
-  return sourcesList.some((s) => s.id === saved) ? saved : 'metruyenchu';
+  const saved = readStore(STORAGE_KEYS.source, 'truyenfull');
+  return sourcesList.some((s) => s.id === saved) ? saved : 'truyenfull';
 }
 
 function setActiveSource(id) {

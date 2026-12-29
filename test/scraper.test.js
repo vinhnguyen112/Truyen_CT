@@ -42,7 +42,8 @@ test('html helpers and validators handle Vietnamese entities and block traversal
 
 test('source registry exposes 6 sources and rejects unknown id', () => {
   const ids = listSources().map((s) => s.id);
-  assert.deepEqual(ids, ['metruyenchu', 'truyenyy', 'truyenhh', 'truyentv', 'truyenfull', 'sstruyen']);
+  assert.deepEqual(ids, ['truyenfull', 'truyenhh', 'truyentv', 'sstruyen', 'metruyenchu', 'truyenyy']);
+  assert.equal(getSource('').meta.id, 'truyenfull');
   assert.equal(getSource('truyenyy').meta.name, 'TruyenYY');
   assert.throws(() => getSource('unknown-site'));
 });

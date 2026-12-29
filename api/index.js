@@ -71,6 +71,13 @@ export default async function handler(req, res) {
     if (err instanceof ValidationError || err?.status === 400) {
       return sendJson(res, 400, { error: err.message });
     }
-    return sendJson(res, 502, { error: 'Không lấy được dữ liệu từ nguồn truyện' });
+    const msg = String(err?.message || '');
+    console.error('[api]', pathname, sourceId || 'default', msg || err);
+    const reason = msg === 'Timeout' || /^Upstream HTTP \d{3}$/.test(msg) ? msg : '';
+    return sendJson(res, 502, {
+      error: reason
+        ? `Không lấy được dữ liệu từ nguồn truyện (${reason})`
+        : 'Không lấy được dữ liệu từ nguồn truyện',
+    });
   }
 }
