@@ -206,8 +206,13 @@ test('ai helpers parse fenced JSON, validate Gemini API key and mode', async () 
   try {
     assert.throws(() => resolveGeminiKey(''));
     assert.throws(() => resolveGeminiKey('short'));
+    assert.throws(() => resolveGeminiKey('...Ab12'));
+    assert.throws(() => resolveGeminiKey('AIza...1234'));
+    assert.throws(() => resolveGeminiKey('AIzaSyA1234567890_bad!key'));
     assert.equal(resolveGeminiKey('AIzaSyA1234567890_abcdefghij'), 'AIzaSyA1234567890_abcdefghij');
     assert.equal(resolveGeminiKey(' "AIzaSyA1234567890_abcdefghij\u200B" '), 'AIzaSyA1234567890_abcdefghij');
+    assert.equal(resolveGeminiKey('AQ.Ab8RN6L_testKeyWithDot1234567890abcdef'), 'AQ.Ab8RN6L_testKeyWithDot1234567890abcdef');
+    assert.equal(resolveGeminiKey('x-goog-api-key: AQ.Ab8RN6L_testKeyWithDot1234567890abcdef'), 'AQ.Ab8RN6L_testKeyWithDot1234567890abcdef');
   } finally {
     if (prev) process.env.GEMINI_API_KEY = prev;
   }

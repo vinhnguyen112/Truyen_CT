@@ -591,7 +591,7 @@ async function openAiKeySheet(onSaved) {
   const input = el('input', {
     class: 'key-input',
     type: 'password',
-    placeholder: 'Dán Gemini API Key (AIza...)',
+    placeholder: 'Dán Gemini API Key (AQ.... hoặc AIza...)',
     value: getUserGeminiKey(),
     autocomplete: 'off',
   });
