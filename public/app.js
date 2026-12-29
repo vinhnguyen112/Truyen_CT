@@ -616,7 +616,7 @@ async function openAiKeySheet(onSaved) {
       try {
         const res = await testGeminiKey(val || undefined);
         statusEl.textContent = res.ok
-          ? '✅ Kết nối Gemini thành công! Bấm "Lưu Key" để sử dụng.'
+          ? `✅ Kết nối thành công${res.model ? ` (${res.model})` : ''}! Bấm "Lưu Key" để sử dụng.`
           : `❌ ${res.error || 'Key không hoạt động'}`;
       } catch (err) {
         statusEl.textContent = `❌ ${err.message}`;

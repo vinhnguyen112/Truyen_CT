@@ -74,7 +74,7 @@ export async function testGeminiKey(keyOverride) {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) return { ok: false, error: data?.error || `Lỗi AI (${res.status})` };
-  return { ok: Boolean(data?.ok) };
+  return { ok: Boolean(data?.ok), model: data?.model || '' };
 }
 
 export async function polishChapter({ source, bookSlug, chapterSlug, bookTitle, chapterTitle, paragraphs, mode = 'polish', onProgress }) {
