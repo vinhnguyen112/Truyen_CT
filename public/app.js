@@ -160,6 +160,7 @@ const DEFAULT_SETTINGS = {
   lineHeight: 1.8,
   font: 'system',
   infiniteScroll: true,
+  tapTurnPage: false,
   autoAiMode: 'off', // 'off' | 'fix_font' | 'polish'
 };
 
@@ -1520,6 +1521,72 @@ async function renderSearch(token, query = '', source = 'all', pageNum = 1) {
     return;
   }
 
+function normTitleKey(title) {
+  return String(title || '')
+    .toLowerCase()
+    .replace(/\[[^\]]*\]|\([^)]*\)/g, ' ')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function groupSearchItems(items) {
+  const groups = [];
+  const byKey = new Map();
+  for (const item of items || []) {
+    const src = item.source || 'truyencv';
+    const key = normTitleKey(item.title) || `${src}:${item.slug}`;
+    let g = byKey.get(key);
+    if (!g) {
+      g = {
+        title: item.title,
+        cover: item.cover || '',
+        author: item.author || '',
+        isFull: Boolean(item.isFull),
+        entries: [],
+      };
+      byKey.set(key, g);
+      groups.push(g);
+    } else {
+      if (!g.cover && item.cover) g.cover = item.cover;
+      if (!g.author && item.author) g.author = item.author;
+      if (item.isFull) g.isFull = true;
+    }
+    if (!g.entries.some((e) => e.source === src)) {
+      g.entries.push({ source: src, sourceName: item.sourceName || sourceName(src), slug: item.slug });
+    }
+  }
+  return groups;
+}
+
+function renderGroupedBookCard(group) {
+  const primary = group.entries[0];
+  return el(
+    'div',
+    { class: 'grouped-card' },
+    el(
+      'a',
+      { class: 'grouped-main', href: bookHref(primary.source, primary.slug) },
+      coverImg(group.cover, group.title),
+      el(
+        'div',
+        { class: 'book-row-body' },
+        el('div', { class: 'book-row-title' }, group.title, group.isFull && el('span', { class: 'badge-full', text: 'FULL' })),
+        el('div', { class: 'book-row-meta', text: group.author || `Có trên ${group.entries.length} nguồn` })
+      )
+    ),
+    el(
+      'div',
+      { class: 'src-chips' },
+      group.entries.map((e) =>
+        el('a', { class: 'src-chip', href: bookHref(e.source, e.slug), text: e.sourceName })
+      )
+    )
+  );
+}
+
   resultsBox.appendChild(el('div', { class: 'state', text: source === 'all' ? `Đang tìm trên ${sourcesList.length} nguồn truyện...` : 'Đang tìm truyện...' }));
   try {
     const qs = new URLSearchParams({ q: query, source, page: String(pageNum) });
@@ -1530,17 +1597,22 @@ async function renderSearch(token, query = '', source = 'all', pageNum = 1) {
       return;
     }
     const counts = Array.isArray(data.sourceCounts) ? data.sourceCounts.filter((c) => c.count > 0) : [];
-    const summaryEl = source === 'all'
-      ? el(
+    if (source === 'all') {
+      const groups = groupSearchItems(data.items);
+      const summaryEl = el(
         'div',
         { class: 'source-counts' },
-        `Tìm thấy ${data.items.length} truyện từ ${counts.length}/${sourcesList.length} nguồn: `,
+        `Gom thành ${groups.length} bộ từ ${counts.length}/${sourcesList.length} nguồn: `,
         counts.map((c) => el('span', { class: 'source-tag', text: `${c.name} (${c.count})` }))
-      )
-      : null;
+      );
+      resultsBox.replaceChildren(
+        summaryEl,
+        el('div', { class: 'list' }, groups.map((g) => renderGroupedBookCard(g)))
+      );
+      return;
+    }
     resultsBox.replaceChildren(
-      summaryEl,
-      el('div', { class: 'list' }, data.items.map((item) => renderBookRow({ ...item, source: item.source || source }, source === 'all')))
+      el('div', { class: 'list' }, data.items.map((item) => renderBookRow({ ...item, source: item.source || source }, false)))
     );
   } catch (err) {
     if (token !== routeToken) return;
@@ -1934,6 +2006,17 @@ function openSettingsSheet() {
     },
   });
 
+  const tapBtn = el('button', {
+    class: `btn${s.tapTurnPage ? ' btn-primary' : ''}`,
+    type: 'button',
+    text: s.tapTurnPage ? 'Đang bật' : 'Đang tắt',
+    onClick() {
+      s = saveSettings({ tapTurnPage: !s.tapTurnPage });
+      tapBtn.classList.toggle('btn-primary', s.tapTurnPage);
+      tapBtn.textContent = s.tapTurnPage ? 'Đang bật' : 'Đang tắt';
+    },
+  });
+
   const autoModes = [
     { id: 'off', label: 'Tắt' },
     { id: 'fix_font', label: 'Sửa font' },
@@ -1965,6 +2048,7 @@ function openSettingsSheet() {
       el('div', { class: 'setting-row' }, el('span', { class: 'setting-label', text: 'Giãn dòng' }), el('div', { class: 'stepper' }, el('button', { class: 'btn', type: 'button', text: '−', onClick() { const n = Math.max(1.5, Number((s.lineHeight - 0.1).toFixed(2))); s = saveSettings({ lineHeight: n }); lhVal.textContent = n.toFixed(2); } }), lhVal, el('button', { class: 'btn', type: 'button', text: '+', onClick() { const n = Math.min(2.1, Number((s.lineHeight + 0.1).toFixed(2))); s = saveSettings({ lineHeight: n }); lhVal.textContent = n.toFixed(2); } }))),
       el('div', { class: 'setting-row' }, el('span', { class: 'setting-label', text: 'Phông chữ' }), el('div', { class: 'stepper' }, fontSystemBtn, fontSerifBtn)),
       el('div', { class: 'setting-row' }, el('span', { class: 'setting-label', text: 'Cuộn vô tận' }), el('div', { class: 'stepper' }, infBtn)),
+      el('div', { class: 'setting-row' }, el('span', { class: 'setting-label', text: 'Chạm lật trang' }), el('div', { class: 'stepper' }, tapBtn)),
       el('div', { class: 'setting-row' }, el('span', { class: 'setting-label', text: 'Tự động AI' }), el('div', { class: 'stepper', style: 'gap:4px' }, autoAiBtns)),
       el(
         'div',
@@ -2720,6 +2804,18 @@ async function renderReader(token, source, bookSlug, chapterSlug) {
           if (e.target.closest('a, button, input, textarea, select')) return;
           const sel = window.getSelection();
           if (sel && String(sel).length > 0) return;
+          if (getSettings().tapTurnPage && !hudVisible) {
+            const ratio = e.clientY / Math.max(1, window.innerHeight);
+            const step = Math.round(window.innerHeight * 0.82);
+            if (ratio <= 0.28) {
+              window.scrollBy({ top: -step, behavior: 'smooth' });
+              return;
+            }
+            if (ratio >= 0.72) {
+              window.scrollBy({ top: step, behavior: 'smooth' });
+              return;
+            }
+          }
           setHud(!hudVisible);
         },
       },
@@ -2758,7 +2854,42 @@ async function renderReader(token, source, bookSlug, chapterSlug) {
     }
   } catch (err) {
     if (token !== routeToken) return;
-    showError(err.message, () => renderReader(++routeToken, source, bookSlug, chapterSlug));
+    const cachedBook = bookCache.get(bookKey(source, bookSlug));
+    const prevEntry = getProgress(source, bookSlug);
+    const guessTitle = cachedBook?.title || prevEntry?.title || bookSlug.replace(/\.\d+$/, '').replace(/-/g, ' ');
+    const guessNum = extractChapterNum(prevEntry?.chapterSlug === chapterSlug ? prevEntry?.chapterTitle : chapterSlug)
+      || extractChapterNum(chapterSlug)
+      || 0;
+    appEl.replaceChildren(
+      el(
+        'div',
+        { class: 'state' },
+        el('div', { text: err.message || 'Không tải được chương truyện này.' }),
+        el(
+          'div',
+          { style: 'display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin-top:8px' },
+          el('button', {
+            class: 'btn btn-primary',
+            type: 'button',
+            text: '🔗 Đọc tiếp ở nguồn khác',
+            onClick: () =>
+              handleSwitchSource({
+                source,
+                title: guessTitle,
+                chapterTitle: prevEntry?.chapterSlug === chapterSlug ? prevEntry?.chapterTitle : chapterSlug,
+                number: guessNum,
+              }),
+          }),
+          el('button', {
+            class: 'btn',
+            type: 'button',
+            text: 'Thử lại',
+            onClick: () => renderReader(++routeToken, source, bookSlug, chapterSlug),
+          }),
+          el('a', { class: 'btn', href: bookHref(source, bookSlug), text: '← Trang truyện' })
+        )
+      )
+    );
   }
 }
 
