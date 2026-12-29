@@ -3,6 +3,7 @@ import { downloadChaptersOffline, countOfflineChapters, clearOfflineChapters } f
 import {
   getUserGeminiKey,
   setUserGeminiKey,
+  testGeminiKey,
   getCachedPolish,
   polishChapter,
   getBookNote,
@@ -22,6 +23,7 @@ const FALLBACK_SOURCES = [
   {
     id: 'truyencv',
     name: 'TruyenCV',
+    tagline: 'Nguồn chính, bảng xếp hạng chuẩn',
     hasRanking: true,
     hasChapterSearch: true,
     filters: [
@@ -38,6 +40,7 @@ const FALLBACK_SOURCES = [
   {
     id: 'truyenfull',
     name: 'TruyenFull',
+    tagline: 'Kho truyện full kinh điển',
     hasRanking: true,
     hasChapterSearch: false,
     filters: [
@@ -47,6 +50,82 @@ const FALLBACK_SOURCES = [
       { type: 'the-loai', slug: 'huyen-huyen', name: 'Huyền Huyễn' },
       { type: 'the-loai', slug: 'ngon-tinh', name: 'Ngôn Tình' },
       { type: 'the-loai', slug: 'do-thi', name: 'Đô Thị' },
+    ],
+  },
+  {
+    id: 'truyenyy',
+    name: 'TruyenYY',
+    tagline: 'Tiên hiệp & Convert',
+    hasRanking: true,
+    hasChapterSearch: false,
+    filters: [
+      { type: 'list', slug: 'truyen-moi', name: 'Truyện Mới' },
+      { type: 'list', slug: 'truyen-dich', name: 'Truyện Dịch' },
+      { type: 'list', slug: 'truyen-full', name: 'Truyện Full' },
+      { type: 'the-loai', slug: 'tien-hiep', name: 'Tiên Hiệp' },
+      { type: 'the-loai', slug: 'huyen-huyen', name: 'Huyền Huyễn' },
+      { type: 'the-loai', slug: 'tu-chan', name: 'Tu Chân' },
+      { type: 'the-loai', slug: 'do-thi', name: 'Đô Thị' },
+    ],
+  },
+  {
+    id: 'truyenhh',
+    name: 'TruyenHH',
+    tagline: '20.000+ bộ Full & mới',
+    hasRanking: true,
+    hasChapterSearch: false,
+    filters: [
+      { type: 'list', slug: 'bang-xep-hang', name: 'Bảng Xếp Hạng' },
+      { type: 'the-loai', slug: 'tien-hiep', name: 'Tiên Hiệp' },
+      { type: 'the-loai', slug: 'huyen-huyen', name: 'Huyền Huyễn' },
+      { type: 'the-loai', slug: 'do-thi', name: 'Đô Thị' },
+      { type: 'the-loai', slug: 'ngon-tinh', name: 'Ngôn Tình' },
+      { type: 'the-loai', slug: 'xuyen-khong', name: 'Xuyên Không' },
+    ],
+  },
+  {
+    id: 'truyentv',
+    name: 'TruyenTV',
+    tagline: 'Tải nhanh & gọn nhẹ',
+    hasRanking: true,
+    hasChapterSearch: false,
+    filters: [
+      { type: 'the-loai', slug: 'tien-hiep', name: 'Tiên Hiệp' },
+      { type: 'the-loai', slug: 'huyen-huyen', name: 'Huyền Huyễn' },
+      { type: 'the-loai', slug: 'do-thi', name: 'Đô Thị' },
+      { type: 'the-loai', slug: 'ngon-tinh', name: 'Ngôn Tình' },
+      { type: 'the-loai', slug: 'khoa-huyen', name: 'Khoa Huyễn' },
+      { type: 'the-loai', slug: 'kiem-hiep', name: 'Kiếm Hiệp' },
+    ],
+  },
+  {
+    id: 'wetruyen',
+    name: 'WeTruyen',
+    tagline: 'WebTruyen / DTruyen',
+    hasRanking: true,
+    hasChapterSearch: false,
+    filters: [
+      { type: 'danh-sach', slug: 'truyen-hot', name: 'Truyện Hot' },
+      { type: 'danh-sach', slug: 'truyen-full', name: 'Truyện Full' },
+      { type: 'the-loai', slug: 'tien-hiep', name: 'Tiên Hiệp' },
+      { type: 'the-loai', slug: 'huyen-huyen', name: 'Huyền Huyễn' },
+      { type: 'the-loai', slug: 'do-thi', name: 'Đô Thị' },
+      { type: 'the-loai', slug: 'kiem-hiep', name: 'Kiếm Hiệp' },
+    ],
+  },
+  {
+    id: 'truyendoc',
+    name: 'TruyenDoc',
+    tagline: 'Kho truyện tốc độ cao',
+    hasRanking: true,
+    hasChapterSearch: false,
+    filters: [
+      { type: 'the-loai', slug: 'tien-hiep', name: 'Tiên Hiệp' },
+      { type: 'the-loai', slug: 'huyen-huyen', name: 'Huyền Huyễn' },
+      { type: 'the-loai', slug: 'do-thi', name: 'Đô Thị' },
+      { type: 'the-loai', slug: 'ngon-tinh', name: 'Ngôn Tình' },
+      { type: 'the-loai', slug: 'xuyen-khong', name: 'Xuyên Không' },
+      { type: 'the-loai', slug: 'kiem-hiep', name: 'Kiếm Hiệp' },
     ],
   },
 ];
@@ -69,11 +148,14 @@ const DEFAULT_SETTINGS = {
 const appEl = document.getElementById('app');
 const topbarEl = document.getElementById('topbar');
 const topbarSourcesEl = document.getElementById('topbar-sources');
+const aiKeyBtn = document.getElementById('ai-key-btn');
+const aiDotEl = document.getElementById('ai-dot');
 const themeToggleBtn = document.getElementById('theme-toggle');
 const tabbarEl = document.getElementById('tabbar');
 const overlayEl = document.getElementById('overlay');
 
 let sourcesList = FALLBACK_SOURCES;
+let serverAiReady = false;
 const bookCache = new Map();
 let readerState = null;
 let routeToken = 0;
@@ -103,20 +185,25 @@ function writeStore(key, value) {
 }
 
 function sourceName(id) {
+  if (id === 'all') return `Tất cả (${sourcesList.length})`;
   return sourcesList.find((s) => s.id === id)?.name || id || 'TruyenCV';
 }
 
 function sourceMeta(id) {
+  if (id === 'all') return sourcesList[0];
   return sourcesList.find((s) => s.id === id) || sourcesList[0];
-}
-
-function otherSourceId(id) {
-  return id === 'truyencv' ? 'truyenfull' : 'truyencv';
 }
 
 function getActiveSource() {
   const saved = readStore(STORAGE_KEYS.source, 'truyencv');
+  if (saved === 'all') return 'all';
   return sourcesList.some((s) => s.id === saved) ? saved : 'truyencv';
+}
+
+function updateAiIndicator() {
+  if (!aiDotEl) return;
+  const connected = serverAiReady || Boolean(getUserGeminiKey());
+  aiDotEl.classList.toggle('hidden', !connected);
 }
 
 function setActiveSource(id) {
@@ -364,24 +451,94 @@ function readHref(source, bookSlug, chapterSlug) {
   return `#/read/${encodeURIComponent(source || 'truyencv')}/${encodeURIComponent(bookSlug)}/${encodeURIComponent(chapterSlug)}`;
 }
 
-function renderTopbarSources() {
+function openSourcePickerSheet() {
   const active = getActiveSource();
-  topbarSourcesEl.replaceChildren(
+  const selectSource = (id) => {
+    setActiveSource(id);
+    closeOverlay();
+    const hash = location.hash || '#/home';
+    if (hash.startsWith('#/ranking')) {
+      location.hash = '#/ranking';
+    } else {
+      location.hash = '#/home';
+    }
+    router();
+  };
+
+  const rows = [
+    el(
+      'button',
+      { class: `source-sheet-item${active === 'all' ? ' active' : ''}`, type: 'button', onClick: () => selectSource('all') },
+      el(
+        'div',
+        { class: 'source-sheet-main' },
+        el('span', { class: 'source-sheet-name', text: `🌐 Kho tổng hợp (${sourcesList.length} nguồn)` }),
+        el('span', { class: 'source-sheet-sub', text: 'Gộp truyện nổi bật & mới cập nhật từ tất cả nguồn' })
+      ),
+      active === 'all' && el('span', { class: 'source-sheet-badge', text: 'Đang xem' })
+    ),
+    ...sourcesList.map((s) =>
+      el(
+        'button',
+        { class: `source-sheet-item${active === s.id ? ' active' : ''}`, type: 'button', onClick: () => selectSource(s.id) },
+        el(
+          'div',
+          { class: 'source-sheet-main' },
+          el('span', { class: 'source-sheet-name', text: s.name }),
+          el('span', { class: 'source-sheet-sub', text: s.tagline || s.url || '' })
+        ),
+        active === s.id && el('span', { class: 'source-sheet-badge', text: 'Đang xem' })
+      )
+    ),
+  ];
+
+  overlayEl.replaceChildren(
+    el(
+      'div',
+      { class: 'sheet', role: 'dialog', 'aria-label': 'Chọn nguồn truyện' },
+      el('div', { class: 'sheet-head' }, el('h2', { text: `Kho truyện (${sourcesList.length} nguồn)` }), el('button', { class: 'icon-btn', type: 'button', text: 'Đóng', onClick: closeOverlay })),
+      el('div', { class: 'source-sheet-list' }, rows)
+    )
+  );
+  overlayEl.classList.remove('hidden');
+}
+
+function buildSourceStrip(active, onSelect) {
+  return el(
+    'div',
+    { class: 'source-strip', role: 'tablist', 'aria-label': 'Lọc nhanh nguồn truyện' },
+    el('button', {
+      class: `pill${active === 'all' ? ' active' : ''}`,
+      type: 'button',
+      text: `🌐 Tất cả (${sourcesList.length})`,
+      onClick: () => onSelect('all'),
+    }),
     ...sourcesList.map((s) =>
       el('button', {
-        class: `src-pill${active === s.id ? ' active' : ''}`,
+        class: `pill${active === s.id ? ' active' : ''}`,
         type: 'button',
         text: s.name,
-        onClick() {
-          if (active === s.id) return;
-          setActiveSource(s.id);
-          const hash = location.hash || '#/home';
-          location.hash = hash.startsWith('#/ranking') ? '#/ranking' : '#/home';
-          router();
-        },
+        onClick: () => onSelect(s.id),
       })
     )
   );
+}
+
+function renderTopbarSources() {
+  const active = getActiveSource();
+  topbarSourcesEl.replaceChildren(
+    el('button', {
+      class: 'src-picker-btn',
+      type: 'button',
+      text: active === 'all' ? `Tất cả (${sourcesList.length}) ▾` : `${sourceName(active)} ▾`,
+      'aria-label': 'Mở danh sách chọn nguồn truyện',
+      onClick: openSourcePickerSheet,
+    })
+  );
+}
+
+if (aiKeyBtn) {
+  aiKeyBtn.addEventListener('click', () => openAiKeySheet());
 }
 
 themeToggleBtn.addEventListener('click', () => {
@@ -428,7 +585,9 @@ function buildSectionHead(title, moreHref, moreLabel = 'Xem thêm ›') {
 /* ==================== VIP SHEETS ==================== */
 
 async function openAiKeySheet(onSaved) {
-  const serverHasKey = await checkServerAiStatus();
+  serverAiReady = await checkServerAiStatus();
+  updateAiIndicator();
+
   const input = el('input', {
     class: 'key-input',
     type: 'password',
@@ -438,18 +597,59 @@ async function openAiKeySheet(onSaved) {
   });
   const statusEl = el('div', {
     class: 'detail-meta',
-    text: serverHasKey
-      ? '✅ Server Vercel đã cấu hình sẵn GEMINI_API_KEY (không cần dán thêm).'
-      : 'Lấy key miễn phí tại Google AI Studio (aistudio.google.com/apikey), lưu cục bộ trên máy này.',
+    text: serverAiReady
+      ? '✅ Server Vercel đã cấu hình sẵn GEMINI_API_KEY (có thể dùng ngay hoặc dán key riêng).'
+      : 'Key miễn phí lưu cục bộ trên máy này, KHÔNG bao giờ gửi vào file sao lưu.',
+  });
+  const testBtn = el('button', {
+    class: 'btn',
+    type: 'button',
+    text: '🔍 Kiểm tra Key',
+    async onClick() {
+      const val = input.value.trim();
+      if (!val && !serverAiReady) {
+        statusEl.textContent = 'Hãy dán Gemini API Key trước khi kiểm tra.';
+        return;
+      }
+      testBtn.disabled = true;
+      statusEl.textContent = 'Đang kiểm tra kết nối Gemini...';
+      try {
+        const res = await testGeminiKey(val || undefined);
+        statusEl.textContent = res.ok
+          ? '✅ Kết nối Gemini thành công! Bấm "Lưu Key" để sử dụng.'
+          : `❌ ${res.error || 'Key không hoạt động'}`;
+      } catch (err) {
+        statusEl.textContent = `❌ ${err.message}`;
+      } finally {
+        testBtn.disabled = false;
+      }
+    },
   });
 
   overlayEl.replaceChildren(
     el(
       'div',
       { class: 'sheet', role: 'dialog', 'aria-label': 'Cài đặt Gemini AI' },
-      el('div', { class: 'sheet-head' }, el('h2', { text: '✨ Cài đặt Gemini AI Key' }), el('button', { class: 'icon-btn', type: 'button', text: 'Đóng', onClick: closeOverlay })),
+      el('div', { class: 'sheet-head' }, el('h2', { text: '✨ Gemini AI Miễn Phí' }), el('button', { class: 'icon-btn', type: 'button', text: 'Đóng', onClick: closeOverlay })),
+      el(
+        'div',
+        { class: 'note-card' },
+        el('div', { text: 'Dùng để: 🛠️ Sửa lỗi font / sai dấu / dịch lại chữ Trung sót & ✨ Làm mượt văn Convert.' }),
+        el('div', { style: 'margin-top:6px;display:flex;gap:8px;align-items:center;flex-wrap:wrap' },
+          el('span', { text: 'Bước 1:' }),
+          el('a', {
+            class: 'ai-link',
+            href: 'https://aistudio.google.com/apikey',
+            target: '_blank',
+            rel: 'noopener noreferrer',
+            text: 'Mở Google AI Studio lấy Key miễn phí ↗',
+          })
+        ),
+        el('div', { style: 'margin-top:4px', text: 'Bước 2: Bấm "Create API key" → Copy → Dán vào ô bên dưới.' })
+      ),
       statusEl,
       input,
+      testBtn,
       el(
         'div',
         { class: 'detail-actions', style: 'margin-top:4px' },
@@ -459,6 +659,7 @@ async function openAiKeySheet(onSaved) {
           text: 'Lưu Key',
           onClick() {
             setUserGeminiKey(input.value);
+            updateAiIndicator();
             closeOverlay();
             onSaved?.();
           },
@@ -470,6 +671,8 @@ async function openAiKeySheet(onSaved) {
           onClick() {
             setUserGeminiKey('');
             input.value = '';
+            updateAiIndicator();
+            statusEl.textContent = 'Đã xóa key trên thiết bị.';
           },
         })
       )
@@ -783,30 +986,66 @@ function openNotebookSheet({ source, bookSlug, bookTitle, chapterTitle, contextT
   overlayEl.classList.remove('hidden');
 }
 
-async function handleSwitchSource({ source, title, chapterTitle, number, statusTarget }) {
-  const target = otherSourceId(source);
+async function handleSwitchSource({ source, title, chapterTitle, number }) {
   const num = number || extractChapterNum(chapterTitle) || 0;
-  if (statusTarget) statusTarget.textContent = `Đang tìm "${title}" bên ${sourceName(target)}...`;
+  const body = el('div', { class: 'source-sheet-list' }, el('div', { class: 'state', text: `Đang dò "${title}" trên ${sourcesList.length - 1} nguồn khác...` }));
+
+  overlayEl.replaceChildren(
+    el(
+      'div',
+      { class: 'sheet', role: 'dialog', 'aria-label': 'Đổi nguồn đọc truyện' },
+      el('div', { class: 'sheet-head' }, el('h2', { text: '🔗 Đổi nguồn đọc nhanh' }), el('button', { class: 'icon-btn', type: 'button', text: 'Đóng', onClick: closeOverlay })),
+      el('div', { class: 'detail-meta', text: `${title}${num ? ` · Chương ${num}` : ''}` }),
+      body
+    )
+  );
+  overlayEl.classList.remove('hidden');
 
   try {
     const qs = new URLSearchParams({
       from: source,
-      to: target,
+      to: 'auto',
       title: title || '',
       number: num ? String(num) : '',
     });
     const res = await apiGet(`/api/switch-source?${qs.toString()}`);
-    if (!res.found) {
-      if (statusTarget) statusTarget.textContent = `Không tìm thấy truyện tương ứng bên ${sourceName(target)}.`;
+    const list = Array.isArray(res?.alternatives) && res.alternatives.length
+      ? res.alternatives
+      : (res?.found ? [res] : []);
+
+    if (!list.length) {
+      body.replaceChildren(el('div', { class: 'state', text: 'Chưa tìm thấy truyện tương ứng ở các nguồn khác.' }));
       return;
     }
-    if (res.chapterSlug) {
-      location.hash = readHref(res.targetSource, res.bookSlug, res.chapterSlug);
-    } else {
-      location.hash = bookHref(res.targetSource, res.bookSlug);
-    }
+
+    body.replaceChildren(
+      ...list.map((alt) =>
+        el(
+          'button',
+          {
+            class: 'source-sheet-item',
+            type: 'button',
+            onClick() {
+              closeOverlay();
+              if (alt.chapterSlug) {
+                location.hash = readHref(alt.targetSource, alt.bookSlug, alt.chapterSlug);
+              } else {
+                location.hash = bookHref(alt.targetSource, alt.bookSlug);
+              }
+            },
+          },
+          el(
+            'div',
+            { class: 'source-sheet-main' },
+            el('span', { class: 'source-sheet-name', text: alt.targetName || sourceName(alt.targetSource) }),
+            el('span', { class: 'source-sheet-sub', text: `${alt.bookTitle} · ${alt.chapterTitle || 'Mở mục lục'}` })
+          ),
+          el('span', { class: 'source-sheet-badge', text: alt.chapterSlug ? 'Đúng chương' : 'Mục lục' })
+        )
+      )
+    );
   } catch (err) {
-    if (statusTarget) statusTarget.textContent = `Lỗi nhảy nguồn: ${err.message}`;
+    body.replaceChildren(el('div', { class: 'state', text: `Lỗi dò nguồn: ${err.message}` }));
   }
 }
 
@@ -817,47 +1056,70 @@ async function renderHome(token) {
   setActiveTab('home');
   renderTopbarSources();
   const src = getActiveSource();
-  showLoading(`Đang tải ${sourceName(src)}...`);
+  showLoading(src === 'all' ? `Đang tổng hợp từ ${sourcesList.length} nguồn...` : `Đang tải ${sourceName(src)}...`);
 
   try {
     const data = await apiGet(`/api/home?source=${encodeURIComponent(src)}`);
     if (token !== routeToken) return;
 
-    const filters = sourceMeta(src).filters || [];
+    const isAll = src === 'all';
+    const metaSrc = isAll ? 'truyencv' : src;
+    const filters = sourceMeta(metaSrc).filters || [];
     const tienHiep = filters.find((f) => /tiên hiệp/i.test(f.name)) || filters[0];
     const huyenHuyen = filters.find((f) => /huyền huyễn/i.test(f.name)) || filters[1] || filters[0];
     const page = el('div', { class: 'page' });
+
+    page.appendChild(
+      buildSourceStrip(src, (nextId) => {
+        if (nextId === src) return;
+        setActiveSource(nextId);
+        renderHome(++routeToken);
+      })
+    );
+
+    if (isAll && Array.isArray(data.activeSources)) {
+      page.appendChild(
+        el(
+          'div',
+          { class: 'mega-banner' },
+          el('span', { text: `🌐 Kho tổng hợp: ${data.activeSources.length}/${data.totalSources || sourcesList.length} nguồn đang hoạt động` }),
+          el('a', { href: '#/search?source=all', style: 'text-decoration:underline;white-space:nowrap', text: 'Tìm chung ›' })
+        )
+      );
+    }
 
     page.appendChild(
       el(
         'div',
         { class: 'icon-menu' },
         el('a', { class: 'icon-item', href: '#/ranking' }, el('span', { class: 'icon-box' }, svgIcon(['M8 21h8', 'M12 17v4', 'M7 4h10v5a5 5 0 0 1-10 0V4z'])), el('span', { text: 'Xếp hạng' })),
-        tienHiep && el('a', { class: 'icon-item', href: `#/list/${src}/${tienHiep.type}/${tienHiep.slug}` }, el('span', { class: 'icon-box' }, svgIcon(['M12 2L4 7v6c0 5 3.5 8.5 8 9 4.5-.5 8-4 8-9V7l-8-5z'])), el('span', { text: 'Tiên Hiệp' })),
-        huyenHuyen && el('a', { class: 'icon-item', href: `#/list/${src}/${huyenHuyen.type}/${huyenHuyen.slug}` }, el('span', { class: 'icon-box' }, svgIcon(['M13 2L3 14h9l-1 8 10-12h-9l1-8z'])), el('span', { text: 'Huyền Huyễn' })),
+        tienHiep && el('a', { class: 'icon-item', href: `#/list/${metaSrc}/${tienHiep.type}/${tienHiep.slug}` }, el('span', { class: 'icon-box' }, svgIcon(['M12 2L4 7v6c0 5 3.5 8.5 8 9 4.5-.5 8-4 8-9V7l-8-5z'])), el('span', { text: 'Tiên Hiệp' })),
+        huyenHuyen && el('a', { class: 'icon-item', href: `#/list/${metaSrc}/${huyenHuyen.type}/${huyenHuyen.slug}` }, el('span', { class: 'icon-box' }, svgIcon(['M13 2L3 14h9l-1 8 10-12h-9l1-8z'])), el('span', { text: 'Huyền Huyễn' })),
         el('a', { class: 'icon-item', href: '#/list/truyenfull/danh-sach/truyen-full' }, el('span', { class: 'icon-box' }, svgIcon(['M20 6L9 17l-5-5'])), el('span', { text: 'Truyện Full' }))
       )
     );
 
     if (data.hot?.length) {
-      page.appendChild(buildSectionHead('Truyện nổi bật', '#/ranking'));
+      page.appendChild(buildSectionHead(isAll ? 'Nổi bật toàn kho' : 'Truyện nổi bật', '#/ranking'));
       page.appendChild(
         el(
           'div',
           { class: 'hot-strip' },
-          data.hot.map((b, i) =>
-            el(
+          data.hot.map((b, i) => {
+            const bSrc = b.source || metaSrc;
+            return el(
               'a',
-              { class: 'hot-card', href: bookHref(src, b.slug) },
+              { class: 'hot-card', href: bookHref(bSrc, b.slug) },
               el(
                 'div',
                 { class: 'hot-cover-wrap' },
                 coverImg(b.cover, b.title),
                 i < 3 && el('span', { class: `rank-badge rank-${i + 1}`, text: `#${i + 1}` })
               ),
-              el('span', { class: 'hot-card-title', text: b.title })
-            )
-          )
+              el('span', { class: 'hot-card-title', text: b.title }),
+              isAll && el('span', { class: 'latest-time', style: 'font-size:10.5px', text: b.sourceName || sourceName(bSrc) })
+            );
+          })
         )
       );
     }
@@ -869,31 +1131,37 @@ async function renderHome(token) {
           'div',
           { class: 'pills' },
           filters.map((f) =>
-            el('a', { class: 'pill', href: `#/list/${encodeURIComponent(src)}/${encodeURIComponent(f.type)}/${encodeURIComponent(f.slug)}`, text: f.name })
+            el('a', { class: 'pill', href: `#/list/${encodeURIComponent(metaSrc)}/${encodeURIComponent(f.type)}/${encodeURIComponent(f.slug)}`, text: f.name })
           )
         )
       );
     }
 
     if (data.updated?.length) {
-      page.appendChild(buildSectionHead('Mới cập nhật'));
+      page.appendChild(buildSectionHead(isAll ? 'Mới cập nhật (đa nguồn)' : 'Mới cập nhật'));
       page.appendChild(
         el(
           'div',
           { class: 'latest-list' },
-          data.updated.map((u) =>
-            el(
+          data.updated.map((u) => {
+            const uSrc = u.source || metaSrc;
+            return el(
               'a',
-              { class: 'latest-row', href: bookHref(src, u.slug) },
+              { class: 'latest-row', href: bookHref(uSrc, u.slug) },
               el(
                 'div',
                 { class: 'latest-main' },
                 el('div', { class: 'latest-title', text: u.title }),
-                el('div', { class: 'latest-meta', text: [u.author, u.genres?.map((g) => g.name).join(', ')].filter(Boolean).join(' · ') || sourceName(src) })
+                el(
+                  'div',
+                  { class: 'latest-meta' },
+                  isAll && el('span', { class: 'source-tag', text: u.sourceName || sourceName(uSrc) }),
+                  [u.author, u.genres?.map((g) => g.name).join(', ')].filter(Boolean).join(' · ') || sourceName(uSrc)
+                )
               ),
               (u.updatedAt || u.chapterText) && el('span', { class: 'latest-time', text: u.updatedAt || u.chapterText })
-            )
-          )
+            );
+          })
         )
       );
     }
@@ -909,7 +1177,8 @@ async function renderRanking(token, tab = 'views', range = 'all_time', pageNum =
   setReaderMode(false);
   setActiveTab('ranking');
   renderTopbarSources();
-  const src = getActiveSource();
+  const active = getActiveSource();
+  const src = active === 'all' ? 'truyencv' : active;
   showLoading(`Đang tải bảng xếp hạng ${sourceName(src)}...`);
 
   const tabs = [
@@ -928,6 +1197,15 @@ async function renderRanking(token, tab = 'views', range = 'all_time', pageNum =
     'div',
     { class: 'page' },
     el('div', { class: 'page-header' }, el('h1', { text: 'Bảng xếp hạng' }), el('span', { class: 'source-tag', text: sourceName(src) })),
+    buildSourceStrip(src, (nextId) => {
+      if (nextId === 'all') {
+        setActiveSource('all');
+        location.hash = '#/home';
+        return;
+      }
+      setActiveSource(nextId);
+      renderRanking(++routeToken, tab, range, 1);
+    }),
     el('div', { class: 'rank-tabs' }, tabs.map((t) => el('button', { class: `rank-tab${tab === t.id ? ' active' : ''}`, type: 'button', text: t.label, onClick: () => { location.hash = `#/ranking?tab=${t.id}&range=${range}&page=1`; } }))),
     src === 'truyencv' && el('div', { class: 'pills' }, ranges.map((r) => el('button', { class: `pill${range === r.id ? ' active' : ''}`, type: 'button', text: r.label, onClick: () => { location.hash = `#/ranking?tab=${tab}&range=${r.id}&page=1`; } })))
   );
@@ -1040,15 +1318,27 @@ async function renderSearch(token, query = '', source = 'all', pageNum = 1) {
     return;
   }
 
-  resultsBox.appendChild(el('div', { class: 'state', text: 'Đang tìm truyện...' }));
+  resultsBox.appendChild(el('div', { class: 'state', text: source === 'all' ? `Đang tìm trên ${sourcesList.length} nguồn truyện...` : 'Đang tìm truyện...' }));
   try {
     const qs = new URLSearchParams({ q: query, source, page: String(pageNum) });
     const data = await apiGet(`/api/search?${qs.toString()}`);
     if (token !== routeToken) return;
+    if (!data.items?.length) {
+      resultsBox.replaceChildren(el('div', { class: 'state', text: `Không tìm thấy kết quả cho "${query}".` }));
+      return;
+    }
+    const counts = Array.isArray(data.sourceCounts) ? data.sourceCounts.filter((c) => c.count > 0) : [];
+    const summaryEl = source === 'all'
+      ? el(
+        'div',
+        { class: 'source-counts' },
+        `Tìm thấy ${data.items.length} truyện từ ${counts.length}/${sourcesList.length} nguồn: `,
+        counts.map((c) => el('span', { class: 'source-tag', text: `${c.name} (${c.count})` }))
+      )
+      : null;
     resultsBox.replaceChildren(
-      data.items?.length
-        ? el('div', { class: 'list' }, data.items.map((item) => renderBookRow({ ...item, source: item.source || source }, source === 'all')))
-        : el('div', { class: 'state', text: `Không tìm thấy kết quả cho "${query}".` })
+      summaryEl,
+      el('div', { class: 'list' }, data.items.map((item) => renderBookRow({ ...item, source: item.source || source }, source === 'all')))
     );
   } catch (err) {
     if (token !== routeToken) return;
@@ -1521,7 +1811,7 @@ function launchTts(chapState, { preserveTimer = false, onNeedNextChapter } = {})
   stopAutoScroll();
   const pNodes = [...chapState.bodyEl.querySelectorAll('p')];
   if (!pNodes.length) return;
-  const texts = chapState.usePolished && chapState.polished ? chapState.polished : chapState.chap.paragraphs;
+  const texts = (chapState.aiMode && chapState.aiCache?.[chapState.aiMode]) || chapState.chap.paragraphs;
 
   const playBtn = el('button', { class: 'tts-btn primary', type: 'button', text: '⏸', onClick: () => tts.togglePause() });
   const rateBtn = el('button', {
@@ -1765,17 +2055,19 @@ async function renderReader(token, source, bookSlug, chapterSlug) {
     };
 
     function buildChapterBlock(chap, isFirst) {
+      const fixCache = getCachedPolish(source, bookSlug, chap.chapterSlug, 'fix_font');
+      const polCache = getCachedPolish(source, bookSlug, chap.chapterSlug, 'polish');
       const chapState = {
         chap,
-        polished: getCachedPolish(source, bookSlug, chap.chapterSlug),
-        usePolished: false,
+        aiCache: { fix_font: fixCache, polish: polCache },
+        aiMode: fixCache ? 'fix_font' : (polCache ? 'polish' : null),
         bodyEl: el('div', { class: 'reader-body' }),
       };
-      if (chapState.polished) chapState.usePolished = true;
       loadedChapters.push(chapState);
 
       const renderParagraphs = () => {
-        const list = chapState.usePolished && chapState.polished ? chapState.polished : (chap.paragraphs || []);
+        const activeList = chapState.aiMode ? chapState.aiCache[chapState.aiMode] : null;
+        const list = activeList || (chap.paragraphs || []);
         chapState.bodyEl.replaceChildren(
           ...(list.length ? list.map((p) => el('p', { text: p })) : [el('div', { class: 'state', text: 'Chương này không có nội dung hoặc đang bị khóa VIP.' })])
         );
@@ -1783,52 +2075,80 @@ async function renderReader(token, source, bookSlug, chapterSlug) {
       renderParagraphs();
 
       const statusNote = el('div', { class: 'detail-meta', style: 'margin:-6px 0 10px' });
-      const polishBtn = el('button', {
-        class: `vip-chip${chapState.usePolished ? ' active' : ''}`,
+      const syncAiButtons = () => {
+        fixFontBtn.classList.toggle('active', chapState.aiMode === 'fix_font');
+        fixFontBtn.textContent = chapState.aiMode === 'fix_font' ? '↩ Bản gốc' : '🛠️ Sửa font';
+        polishBtn.classList.toggle('active', chapState.aiMode === 'polish');
+        polishBtn.textContent = chapState.aiMode === 'polish' ? '↩ Bản gốc' : '✨ Dịch mượt';
+      };
+
+      const runAiMode = async (mode) => {
+        if (chapState.aiMode === mode) {
+          chapState.aiMode = null;
+          statusNote.textContent = 'Đang xem bản gốc.';
+          syncAiButtons();
+          renderParagraphs();
+          return;
+        }
+        if (chapState.aiCache[mode]) {
+          chapState.aiMode = mode;
+          statusNote.textContent = mode === 'fix_font' ? 'Đang xem bản đã sửa lỗi font/dịch lại.' : 'Đang xem bản đã dịch mượt.';
+          syncAiButtons();
+          renderParagraphs();
+          return;
+        }
+        if (!chap.paragraphs?.length) return;
+        fixFontBtn.disabled = true;
+        polishBtn.disabled = true;
+        try {
+          const label = mode === 'fix_font' ? 'sửa font & dịch lại' : 'làm mượt';
+          const res = await polishChapter({
+            source,
+            bookSlug,
+            chapterSlug: chap.chapterSlug,
+            bookTitle: chap.bookTitle || readerState?.bookTitle,
+            chapterTitle: chap.chapterTitle,
+            paragraphs: chap.paragraphs,
+            mode,
+            onProgress(i, total) {
+              statusNote.textContent = `Gemini AI đang ${label} phần ${i}/${total}...`;
+            },
+          });
+          chapState.aiCache[mode] = res;
+          chapState.aiMode = mode;
+          statusNote.textContent = mode === 'fix_font'
+            ? '✅ Đã sửa lỗi font/dịch lại bằng Gemini & lưu cache.'
+            : '✅ Đã dịch mượt bằng Gemini & lưu cache.';
+          syncAiButtons();
+          renderParagraphs();
+        } catch (err) {
+          statusNote.textContent = err.message;
+          if (/Gemini API Key/i.test(err.message)) {
+            setTimeout(() => openAiKeySheet(() => runAiMode(mode)), 350);
+          }
+        } finally {
+          fixFontBtn.disabled = false;
+          polishBtn.disabled = false;
+        }
+      };
+
+      const fixFontBtn = el('button', {
+        class: `vip-chip${chapState.aiMode === 'fix_font' ? ' active' : ''}`,
         type: 'button',
-        text: chapState.usePolished ? '✨ Bản gốc' : '✨ Dịch mượt',
-        async onClick() {
-          if (chapState.polished) {
-            chapState.usePolished = !chapState.usePolished;
-            polishBtn.classList.toggle('active', chapState.usePolished);
-            polishBtn.textContent = chapState.usePolished ? '✨ Bản gốc' : '✨ Dịch mượt';
-            renderParagraphs();
-            return;
-          }
-          if (!chap.paragraphs?.length) return;
-          polishBtn.disabled = true;
-          try {
-            const res = await polishChapter({
-              source,
-              bookSlug,
-              chapterSlug: chap.chapterSlug,
-              bookTitle: chap.bookTitle || readerState?.bookTitle,
-              chapterTitle: chap.chapterTitle,
-              paragraphs: chap.paragraphs,
-              onProgress(i, total) {
-                statusNote.textContent = `AI đang làm mượt phần ${i}/${total}...`;
-              },
-            });
-            chapState.polished = res;
-            chapState.usePolished = true;
-            polishBtn.classList.add('active');
-            polishBtn.textContent = '✨ Bản gốc';
-            statusNote.textContent = '✅ Đã dịch mượt bằng Gemini AI & lưu cache.';
-            renderParagraphs();
-          } catch (err) {
-            statusNote.textContent = err.message;
-            if (/Gemini API Key/i.test(err.message)) {
-              setTimeout(() => openAiKeySheet(), 400);
-            }
-          } finally {
-            polishBtn.disabled = false;
-          }
-        },
+        text: chapState.aiMode === 'fix_font' ? '↩ Bản gốc' : '🛠️ Sửa font',
+        onClick: () => runAiMode('fix_font'),
+      });
+      const polishBtn = el('button', {
+        class: `vip-chip${chapState.aiMode === 'polish' ? ' active' : ''}`,
+        type: 'button',
+        text: chapState.aiMode === 'polish' ? '↩ Bản gốc' : '✨ Dịch mượt',
+        onClick: () => runAiMode('polish'),
       });
 
       const toolbar = el(
         'div',
         { class: 'vip-toolbar' },
+        fixFontBtn,
         polishBtn,
         el('button', {
           class: 'vip-chip',
@@ -1863,14 +2183,13 @@ async function renderReader(token, source, bookSlug, chapterSlug) {
         el('button', {
           class: 'vip-chip',
           type: 'button',
-          text: `🔗 Sang ${sourceName(otherSourceId(source))}`,
+          text: '🔗 Đổi nguồn',
           onClick: () =>
             handleSwitchSource({
               source,
               title: chap.bookTitle || cachedBook?.title || prevEntry?.title || bookSlug,
               chapterTitle: chap.chapterTitle,
               number: chap.number,
-              statusTarget: statusNote,
             }),
         }),
         el('button', {
@@ -1896,14 +2215,13 @@ async function renderReader(token, source, bookSlug, chapterSlug) {
             el('button', {
               class: 'btn btn-primary',
               type: 'button',
-              text: `🔗 Thử đọc bên ${sourceName(otherSourceId(source))}`,
+              text: `🔗 Tìm chương này ở ${sourcesList.length - 1} nguồn khác`,
               onClick: () =>
                 handleSwitchSource({
                   source,
                   title: chap.bookTitle || cachedBook?.title || prevEntry?.title || bookSlug,
                   chapterTitle: chap.chapterTitle,
                   number: chap.number,
-                  statusTarget: statusNote,
                 }),
             })
           )
@@ -2033,7 +2351,13 @@ function router() {
 
 applySettings(getSettings());
 renderTopbarSources();
+updateAiIndicator();
 window.addEventListener('hashchange', router);
+
+checkServerAiStatus().then((ok) => {
+  serverAiReady = ok;
+  updateAiIndicator();
+});
 
 apiGet('/api/sources')
   .then((res) => {

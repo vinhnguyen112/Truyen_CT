@@ -38,18 +38,18 @@ export function setUserGeminiKey(key) {
   }
 }
 
-function polishCacheKey(source, bookSlug, chapterSlug) {
-  return `${source}:${bookSlug}:${chapterSlug}`;
+function polishCacheKey(source, bookSlug, chapterSlug, mode = 'polish') {
+  return `${mode}:${source}:${bookSlug}:${chapterSlug}`;
 }
 
-export function getCachedPolish(source, bookSlug, chapterSlug) {
+export function getCachedPolish(source, bookSlug, chapterSlug, mode = 'polish') {
   const map = readJson(POLISH_STORAGE, {});
-  return map[polishCacheKey(source, bookSlug, chapterSlug)]?.paragraphs || null;
+  return map[polishCacheKey(source, bookSlug, chapterSlug, mode)]?.paragraphs || null;
 }
 
-function setCachedPolish(source, bookSlug, chapterSlug, paragraphs) {
+function setCachedPolish(source, bookSlug, chapterSlug, paragraphs, mode = 'polish') {
   const map = readJson(POLISH_STORAGE, {});
-  const k = polishCacheKey(source, bookSlug, chapterSlug);
+  const k = polishCacheKey(source, bookSlug, chapterSlug, mode);
   map[k] = { paragraphs, ts: Date.now() };
   const keys = Object.keys(map);
   if (keys.length > MAX_POLISH_CACHE) {
@@ -59,15 +59,26 @@ function setCachedPolish(source, bookSlug, chapterSlug, paragraphs) {
   writeJson(POLISH_STORAGE, map);
 }
 
-function aiHeaders() {
+function aiHeaders(keyOverride) {
   const headers = { 'Content-Type': 'application/json' };
-  const key = getUserGeminiKey();
+  const key = keyOverride !== undefined ? String(keyOverride || '').trim() : getUserGeminiKey();
   if (key) headers['x-gemini-key'] = key;
   return headers;
 }
 
-export async function polishChapter({ source, bookSlug, chapterSlug, bookTitle, chapterTitle, paragraphs, onProgress }) {
-  const cached = getCachedPolish(source, bookSlug, chapterSlug);
+export async function testGeminiKey(keyOverride) {
+  const res = await fetch('/api/ai/test', {
+    method: 'POST',
+    headers: aiHeaders(keyOverride),
+    body: '{}',
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) return { ok: false, error: data?.error || `Lỗi AI (${res.status})` };
+  return { ok: Boolean(data?.ok) };
+}
+
+export async function polishChapter({ source, bookSlug, chapterSlug, bookTitle, chapterTitle, paragraphs, mode = 'polish', onProgress }) {
+  const cached = getCachedPolish(source, bookSlug, chapterSlug, mode);
   if (cached) return cached;
 
   const chunkSize = 35;
@@ -80,14 +91,14 @@ export async function polishChapter({ source, bookSlug, chapterSlug, bookTitle, 
     const res = await fetch('/api/ai/polish', {
       method: 'POST',
       headers: aiHeaders(),
-      body: JSON.stringify({ bookTitle, chapterTitle, paragraphs: slice }),
+      body: JSON.stringify({ bookTitle, chapterTitle, paragraphs: slice, mode }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data?.error || `Lỗi AI (${res.status})`);
     result.push(...(data.paragraphs || slice));
   }
 
-  setCachedPolish(source, bookSlug, chapterSlug, result);
+  setCachedPolish(source, bookSlug, chapterSlug, result, mode);
   return result;
 }
 

@@ -1336,3 +1336,141 @@ button, input, select {
   justify-content: center;
   cursor: pointer;
 }
+
+/* Mega multi-source picker & AI indicator */
+.src-picker-btn {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-strong);
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  max-width: 145px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.src-picker-btn:active {
+  background: var(--surface-2);
+}
+
+.ai-top-btn {
+  position: relative;
+}
+
+.ai-dot {
+  position: absolute;
+  top: 7px;
+  right: 6px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #16a34a;
+  box-shadow: 0 0 0 1.5px var(--topbar-bg);
+}
+
+.source-strip {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 0 0 8px;
+  margin-bottom: 6px;
+  -webkit-overflow-scrolling: touch;
+}
+
+.source-strip::-webkit-scrollbar { display: none; }
+
+.mega-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  margin-bottom: 10px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.source-sheet-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 55vh;
+  overflow-y: auto;
+}
+
+.source-sheet-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 11px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text-strong);
+  text-align: left;
+  cursor: pointer;
+}
+
+.source-sheet-item.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.source-sheet-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.source-sheet-name {
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.source-sheet-sub {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.source-sheet-badge {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #ffffff;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.source-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 4px 0 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.ai-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent);
+  font-weight: 600;
+  text-decoration: underline;
+}

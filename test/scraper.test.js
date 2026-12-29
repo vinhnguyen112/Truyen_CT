@@ -11,7 +11,9 @@ import {
 import { listSources, getSource } from '../lib/sources/index.js';
 import * as truyencv from '../lib/sources/truyencv.js';
 import * as truyenfull from '../lib/sources/truyenfull.js';
-import { extractJson, resolveGeminiKey } from '../lib/ai.js';
+import * as wetruyen from '../lib/sources/wetruyen.js';
+import * as truyendoc from '../lib/sources/truyendoc.js';
+import { extractJson, resolveGeminiKey, polishParagraphs } from '../lib/ai.js';
 import { normalizeTitle, titleScore, extractChapterNumber } from '../lib/switch-source.js';
 
 test('html helpers and validators handle Vietnamese entities and block traversal', () => {
@@ -33,13 +35,19 @@ test('html helpers and validators handle Vietnamese entities and block traversal
   assert.throws(() => assertNumericId('12abc'));
 });
 
-test('source registry exposes truyencv and truyenfull only', () => {
+test('source registry exposes all 7 verified sources with full API contract', () => {
   const ids = listSources().map((s) => s.id);
-  assert.deepEqual(ids, ['truyencv', 'truyenfull']);
+  assert.deepEqual(ids, ['truyencv', 'truyenfull', 'truyenyy', 'truyenhh', 'truyentv', 'wetruyen', 'truyendoc']);
   assert.equal(getSource('').meta.id, 'truyencv');
-  assert.equal(getSource('truyenfull').meta.name, 'TruyenFull');
+  for (const id of ids) {
+    const src = getSource(id);
+    assert.ok(src.meta?.name);
+    for (const fn of ['getHome', 'getRanking', 'getList', 'searchBooks', 'getBook', 'getChapters', 'getChapter']) {
+      assert.equal(typeof src[fn], 'function', `${id}.${fn} must be a function`);
+    }
+  }
   assert.throws(() => getSource('metruyenchu'));
-  assert.throws(() => getSource('truyenhh'));
+  assert.throws(() => getSource('sstruyen'));
   assert.throws(() => getSource('unknown'));
 });
 
@@ -142,7 +150,55 @@ test('truyenfull parser extracts book detail chapters and chapter text', () => {
   assert.deepEqual(chap.paragraphs, ['Tuyết rơi.']);
 });
 
-test('ai helpers parse fenced JSON and validate Gemini API key', () => {
+test('wetruyen parser handles dotted book slugs and .html chapters', () => {
+  const book = wetruyen.parseBookDetail(`
+    <h3 class="title">Tiên Nghịch</h3>
+    <a itemprop="author">Nhĩ Căn</a>
+    <img itemprop="image" src="https://cdn.wetruyen.com/cover.jpg"/>
+    <ul class="list-chapter">
+      <li><a href="https://wetruyen.com/tien-nghich/chuong-1.html" title="Tiên Nghịch - Chương 1: Ly hương"></a></li>
+    </ul>
+    <a href="https://wetruyen.com/tien-nghich.2/trang-40/">40</a>
+  `, 'tien-nghich.2');
+  assert.equal(book.totalPages, 40);
+  assert.equal(book.chapters[0].chapterSlug, 'chuong-1');
+
+  const chap = wetruyen.parseChapter(`
+    <a class="truyen-title">Tiên Nghịch</a>
+    <a class="chapter-title">Chương 1</a>
+    <a id="prev_chap" href="javascript:void(0)"></a>
+    <a id="next_chap" href="https://wetruyen.com/tien-nghich/chuong-2.html"></a>
+    <div id="chapter-c" class="chapter-c">Thiết Trụ ngồi.<br /><br />Hắn ngẩn ngơ.</div>
+    <hr class="chapter-end">
+  `, 'tien-nghich.2', 'chuong-1.html');
+  assert.equal(chap.prev, null);
+  assert.equal(chap.next.chapterSlug, 'chuong-2');
+  assert.deepEqual(chap.paragraphs, ['Thiết Trụ ngồi.', 'Hắn ngẩn ngơ.']);
+});
+
+test('truyendoc parser extracts chapters and whitespace-pre-line body', () => {
+  const book = truyendoc.parseBookDetail(`
+    <h1>Cửu Tinh Thiên Thần Quyết</h1>
+    <span>1628 chương</span>
+    <a href="https://truyendoc.online/truyen/cuu-tinh/chuong/1">Chương 1: Khởi đầu</a>
+    <a href="https://truyendoc.online/truyen/cuu-tinh?page=12">12</a>
+  `, 'cuu-tinh');
+  assert.equal(book.chapterCount, 1628);
+  assert.equal(book.totalPages, 12);
+  assert.equal(book.chapters[0].chapterSlug, '1');
+
+  const chap = truyendoc.parseChapter(`
+    <h1>Chương 1: Khởi đầu</h1>
+    <a href="https://truyendoc.online/truyen/cuu-tinh">Cửu Tinh</a>
+    <div class="max-w-none whitespace-pre-line" style="font-size:18px">Dòng một.\n\nDòng hai.</div>
+    <a href="https://truyendoc.online/truyen/cuu-tinh/chuong/2">Chương sau →</a>
+  `, 'cuu-tinh', '1');
+  assert.equal(chap.prev, null);
+  assert.equal(chap.next.chapterSlug, '2');
+  assert.deepEqual(chap.paragraphs, ['Dòng một.', 'Dòng hai.']);
+});
+
+test('ai helpers parse fenced JSON, validate Gemini API key and mode', async () => {
   assert.deepEqual(extractJson('{"paragraphs":["a","b"]}'), { paragraphs: ['a', 'b'] });
   assert.deepEqual(extractJson('```json\n{"realm":"Trúc Cơ"}\n```'), { realm: 'Trúc Cơ' });
   const prev = process.env.GEMINI_API_KEY;
@@ -154,6 +210,8 @@ test('ai helpers parse fenced JSON and validate Gemini API key', () => {
   } finally {
     if (prev) process.env.GEMINI_API_KEY = prev;
   }
+  await assert.rejects(() => polishParagraphs({ apiKey: 'AIzaSyA1234567890_abcdefghij', paragraphs: ['hi'], mode: 'bad_mode' }));
+  await assert.rejects(() => polishParagraphs({ apiKey: 'AIzaSyA1234567890_abcdefghij', paragraphs: [], mode: 'fix_font' }));
 });
 
 test('switch-source helpers normalize titles and extract chapter numbers', () => {

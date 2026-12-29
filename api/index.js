@@ -1,6 +1,6 @@
 import { ValidationError } from '../lib/http.js';
-import { listSources, getSource, searchAllSources } from '../lib/sources/index.js';
-import { resolveGeminiKey, polishParagraphs, recapStory } from '../lib/ai.js';
+import { listSources, getSource, getAllHome, searchAllSources } from '../lib/sources/index.js';
+import { resolveGeminiKey, testGeminiKey, polishParagraphs, recapStory } from '../lib/ai.js';
 import { switchSource } from '../lib/switch-source.js';
 
 function sendJson(res, status, data, cacheControl) {
@@ -48,6 +48,11 @@ export default async function handler(req, res) {
 
   try {
     if (req.method === 'POST') {
+      if (pathname === '/api/ai/test') {
+        const apiKey = resolveGeminiKey(req.headers['x-gemini-key']);
+        const data = await testGeminiKey(apiKey);
+        return sendJson(res, 200, data);
+      }
       if (pathname === '/api/ai/polish') {
         const apiKey = resolveGeminiKey(req.headers['x-gemini-key']);
         const body = await readJsonBody(req);
@@ -56,6 +61,7 @@ export default async function handler(req, res) {
           bookTitle: body?.bookTitle,
           chapterTitle: body?.chapterTitle,
           paragraphs: body?.paragraphs,
+          mode: body?.mode || 'polish',
         });
         return sendJson(res, 200, data);
       }
@@ -87,13 +93,17 @@ export default async function handler(req, res) {
       case '/api/switch-source': {
         const data = await switchSource({
           from: sp.get('from'),
-          to: sp.get('to'),
+          to: sp.get('to') || 'auto',
           title: sp.get('title'),
           chapterNumber: sp.get('number'),
         });
         return sendJson(res, 200, data, 'public, max-age=180');
       }
       case '/api/home': {
+        if (sourceId === 'all') {
+          const data = await getAllHome();
+          return sendJson(res, 200, data, 'public, max-age=120');
+        }
         const src = getSource(sourceId);
         const data = await src.getHome();
         return sendJson(res, 200, data, 'public, max-age=120');
