@@ -144,3 +144,31 @@ export async function checkServerAiStatus() {
     return false;
   }
 }
+
+export async function askStoryAi({ bookTitle, chapterTitle, contextText, question }) {
+  const res = await fetch('/api/ai/ask', {
+    method: 'POST',
+    headers: aiHeaders(),
+    body: JSON.stringify({ bookTitle, chapterTitle, contextText, question }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data?.error || `Lỗi AI (${res.status})`);
+  return data;
+}
+
+export async function fetchAiTtsBlob({ text, voiceName = 'Kore' }) {
+  const res = await fetch('/api/ai/tts', {
+    method: 'POST',
+    headers: aiHeaders(),
+    body: JSON.stringify({ text, voiceName }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err?.error || `Lỗi giọng AI (${res.status})`);
+  }
+  const blob = await res.blob();
+  return {
+    blobUrl: URL.createObjectURL(blob),
+    model: res.headers.get('X-AI-Model') || '',
+  };
+}

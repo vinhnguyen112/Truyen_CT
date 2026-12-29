@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'mr-shell-v8';
+const SHELL_CACHE = 'mr-shell-v9';
 const CHAP_CACHE = 'mr-chapters-v1';
 const SHELL_ASSETS = [
   '/',
@@ -8,6 +8,7 @@ const SHELL_ASSETS = [
   '/tts.js',
   '/offline.js',
   '/vip-ai.js',
+  '/vip-extras.js',
   '/manifest.json',
   '/icon-180.png',
 ];

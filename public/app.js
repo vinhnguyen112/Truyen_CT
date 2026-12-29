@@ -9,8 +9,25 @@ import {
   getBookNote,
   saveBookNote,
   fetchRecap,
+  askStoryAi,
+  fetchAiTtsBlob,
   checkServerAiStatus,
 } from './vip-ai.js';
+import {
+  getGlossaryRules,
+  saveGlossaryRules,
+  applyGlossary,
+  getHighlights,
+  isHighlighted,
+  toggleHighlight,
+  removeHighlight,
+  recordChapterRead,
+  getReadingStats,
+  getRadarMap,
+  scanLibraryUpdates,
+  exportExtrasBackup,
+  importExtrasBackup,
+} from './vip-extras.js';
 
 const STORAGE_KEYS = {
   library: 'tcv_library',
@@ -143,6 +160,7 @@ const DEFAULT_SETTINGS = {
   lineHeight: 1.8,
   font: 'system',
   infiniteScroll: true,
+  autoAiMode: 'off', // 'off' | 'fix_font' | 'polish'
 };
 
 const appEl = document.getElementById('app');
@@ -166,6 +184,19 @@ let autoScrollBarEl = null;
 let autoScrollState = null;
 let progressBarEl = null;
 let offlineAbort = null;
+let toastEl = null;
+let toastTimer = null;
+
+function showToast(msg, ms = 2200) {
+  toastEl?.remove();
+  clearTimeout(toastTimer);
+  toastEl = el('div', { class: 'toast', role: 'status', text: msg });
+  document.body.appendChild(toastEl);
+  toastTimer = setTimeout(() => {
+    toastEl?.remove();
+    toastEl = null;
+  }, ms);
+}
 
 function readStore(key, fallback) {
   try {
@@ -763,12 +794,13 @@ function openOfflineSheet({ source, bookSlug, startChapterSlug, bookTitle, autoS
 function buildBackupPayload() {
   // Never export Gemini API key.
   return {
-    version: 1,
+    version: 2,
     exportedAt: new Date().toISOString(),
     library: readStore(STORAGE_KEYS.library, []),
     progress: readStore(STORAGE_KEYS.progress, {}),
     notes: readStore('tcv_notes', {}),
     settings: readStore(STORAGE_KEYS.settings, DEFAULT_SETTINGS),
+    ...exportExtrasBackup(),
   };
 }
 
@@ -789,6 +821,7 @@ function restoreBackupPayload(rawText) {
     writeStore(STORAGE_KEYS.settings, data.settings);
     applySettings(getSettings());
   }
+  importExtrasBackup(data);
 }
 
 function openBackupSheet() {
@@ -882,6 +915,90 @@ function openBackupSheet() {
   overlayEl.classList.remove('hidden');
 }
 
+function openGlossarySheet({ source, bookSlug, bookTitle, onChanged }) {
+  let scope = bookSlug ? 'book' : 'global';
+  const fromInput = el('input', { class: 'key-input', type: 'text', placeholder: 'Từ gốc (vd: Lâm Phóng)', autocomplete: 'off' });
+  const toInput = el('input', { class: 'key-input', type: 'text', placeholder: 'Thay bằng (để trống = xóa)', autocomplete: 'off' });
+  const listEl = el('div', { class: 'glossary-list' });
+  const statusEl = el('div', { class: 'detail-meta', text: 'Áp dụng tức thì cho cả chữ lẫn giọng đọc TTS (0 tốn quota AI).' });
+
+  const bookTab = el('button', { class: 'rank-tab', type: 'button', text: 'Truyện này', onClick: () => { scope = 'book'; syncTabs(); } });
+  const globalTab = el('button', { class: 'rank-tab', type: 'button', text: 'Dùng chung', onClick: () => { scope = 'global'; syncTabs(); } });
+
+  function renderRules() {
+    const rules = getGlossaryRules(source, bookSlug, scope);
+    if (!rules.length) {
+      listEl.replaceChildren(el('div', { class: 'detail-meta', text: 'Chưa có quy tắc nào.' }));
+      return;
+    }
+    listEl.replaceChildren(
+      ...rules.map((r, i) =>
+        el(
+          'div',
+          { class: 'glossary-row' },
+          el('div', { style: 'min-width:0;overflow:hidden;text-overflow:ellipsis' }, r.from, el('span', { class: 'glossary-arrow', text: '→' }), r.to ? r.to : '(xóa)'),
+          el('button', {
+            class: 'tiny-btn',
+            type: 'button',
+            text: '✕',
+            'aria-label': 'Xóa quy tắc',
+            onClick() {
+              const next = rules.filter((_, idx) => idx !== i);
+              saveGlossaryRules(source, bookSlug, next, scope);
+              renderRules();
+              onChanged?.();
+            },
+          })
+        )
+      )
+    );
+  }
+
+  function syncTabs() {
+    bookTab.classList.toggle('active', scope === 'book');
+    globalTab.classList.toggle('active', scope === 'global');
+    renderRules();
+  }
+
+  const addBtn = el('button', {
+    class: 'btn btn-primary',
+    type: 'button',
+    text: '+ Thêm quy tắc',
+    onClick() {
+      const from = fromInput.value.trim();
+      const to = toInput.value;
+      if (!from) {
+        statusEl.textContent = 'Hãy nhập từ gốc cần thay.';
+        return;
+      }
+      const cur = getGlossaryRules(source, bookSlug, scope);
+      saveGlossaryRules(source, bookSlug, [{ from, to }, ...cur.filter((r) => r.from !== from)], scope);
+      fromInput.value = '';
+      toInput.value = '';
+      statusEl.textContent = `✅ Đã thêm "${from}" → "${to || '(xóa)'}".`;
+      renderRules();
+      onChanged?.();
+    },
+  });
+
+  overlayEl.replaceChildren(
+    el(
+      'div',
+      { class: 'sheet', role: 'dialog', 'aria-label': 'Từ điển sửa tên Convert' },
+      el('div', { class: 'sheet-head' }, el('h2', { text: '📖 Từ điển Convert' }), el('button', { class: 'icon-btn', type: 'button', text: 'Đóng', onClick: closeOverlay })),
+      bookTitle && el('div', { class: 'detail-meta', text: bookTitle }),
+      bookSlug && el('div', { class: 'rank-tabs', style: 'grid-template-columns:1fr 1fr' }, bookTab, globalTab),
+      statusEl,
+      fromInput,
+      toInput,
+      addBtn,
+      listEl
+    )
+  );
+  overlayEl.classList.remove('hidden');
+  syncTabs();
+}
+
 function openNotebookSheet({ source, bookSlug, bookTitle, chapterTitle, contextText }) {
   const note = getBookNote(source, bookSlug) || {};
   const aiBox = el('div', { style: 'display:flex;flex-direction:column;gap:8px' });
@@ -970,6 +1087,86 @@ function openNotebookSheet({ source, bookSlug, bookTitle, chapterTitle, contextT
     },
   });
 
+  // #5 Anti-spoiler AI Q&A
+  const qaInput = el('input', {
+    class: 'key-input',
+    type: 'text',
+    placeholder: 'Hỏi AI (vd: Lão tổ X là ai? Pháp bảo Y?)',
+    autocomplete: 'off',
+  });
+  const qaOut = el('div');
+  const qaBtn = el('button', {
+    class: 'btn btn-primary',
+    type: 'button',
+    style: 'white-space:nowrap',
+    text: 'Hỏi',
+    async onClick() {
+      const q = qaInput.value.trim();
+      if (!q) return;
+      const savedCtx = [
+        note.realm ? `Cảnh giới: ${note.realm}` : '',
+        note.summary?.length ? `Tóm tắt đã lưu: ${note.summary.join('; ')}` : '',
+        note.characters?.length ? `Nhân vật: ${note.characters.map((c) => `${c.name}(${c.role})`).join(', ')}` : '',
+        note.personal ? `Ghi chú riêng: ${note.personal}` : '',
+        contextText || '',
+      ].filter(Boolean).join('\n');
+      if (!savedCtx) {
+        qaOut.replaceChildren(el('div', { class: 'detail-meta', text: 'Hãy mở 1 chương truyện để AI có dữ liệu chống spoil.' }));
+        return;
+      }
+      qaBtn.disabled = true;
+      qaOut.replaceChildren(el('div', { class: 'detail-meta', text: 'AI đang tra lại các chương bạn vừa đọc...' }));
+      try {
+        const res = await askStoryAi({ bookTitle, chapterTitle, contextText: savedCtx, question: q });
+        qaOut.replaceChildren(el('div', { class: 'qa-answer', text: res.answer || 'Chưa có câu trả lời.' }));
+      } catch (err) {
+        qaOut.replaceChildren(el('div', { class: 'detail-meta', text: err.message }));
+        if (/Gemini API Key/i.test(err.message)) {
+          setTimeout(() => openAiKeySheet(), 350);
+        }
+      } finally {
+        qaBtn.disabled = false;
+      }
+    },
+  });
+
+  // #6 Highlights list
+  const hlBox = el('div', { style: 'display:flex;flex-direction:column;gap:6px' });
+  const renderHlList = () => {
+    const items = getHighlights(source, bookSlug);
+    if (!items.length) {
+      hlBox.replaceChildren(el('div', { class: 'detail-meta', text: 'Chạm giữ đoạn văn khi đọc (hoặc nhấn đúp) để lưu trích dẫn hay.' }));
+      return;
+    }
+    hlBox.replaceChildren(
+      ...items.map((h) =>
+        el(
+          'div',
+          { class: 'hl-item' },
+          el('div', { text: h.text }),
+          el(
+            'div',
+            { class: 'hl-foot' },
+            h.chapterSlug
+              ? el('a', { href: readHref(source, bookSlug, h.chapterSlug), onClick: closeOverlay, style: 'text-decoration:underline', text: h.chapterTitle || h.chapterSlug })
+              : el('span', { text: h.chapterTitle || '' }),
+            el('button', {
+              class: 'tiny-btn',
+              type: 'button',
+              text: '✕',
+              'aria-label': 'Xóa trích dẫn',
+              onClick() {
+                removeHighlight(source, bookSlug, h.id);
+                renderHlList();
+              },
+            })
+          )
+        )
+      )
+    );
+  };
+  renderHlList();
+
   overlayEl.replaceChildren(
     el(
       'div',
@@ -978,6 +1175,11 @@ function openNotebookSheet({ source, bookSlug, bookTitle, chapterTitle, contextT
       aiBtn,
       statusEl,
       aiBox,
+      el('div', { class: 'detail-meta', style: 'margin-top:4px;font-weight:700', text: '🤖 Hỏi đáp AI (chống spoil):' }),
+      el('div', { class: 'qa-box' }, qaInput, qaBtn),
+      qaOut,
+      el('div', { class: 'detail-meta', style: 'margin-top:4px;font-weight:700', text: '🔖 Trích dẫn đã đánh dấu:' }),
+      hlBox,
       el('div', { class: 'detail-meta', text: 'Ghi chú cá nhân:' }),
       personalInput,
       saveNoteBtn
@@ -1350,8 +1552,63 @@ function renderLibrary() {
   setReaderMode(false);
   setActiveTab('library');
   renderTopbarSources();
-  const progress = Object.values(getProgressMap()).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-  const saved = getLibrary();
+  const radar = getRadarMap();
+  const progressRaw = Object.values(getProgressMap());
+  const progress = progressRaw.sort((a, b) => {
+    const an = radar[bookKey(a.source, a.slug)]?.newCount || 0;
+    const bn = radar[bookKey(b.source, b.slug)]?.newCount || 0;
+    if ((an > 0) !== (bn > 0)) return bn - an;
+    return (b.updatedAt || 0) - (a.updatedAt || 0);
+  });
+  const saved = getLibrary().sort((a, b) => {
+    const an = radar[bookKey(a.source, a.slug)]?.newCount || 0;
+    const bn = radar[bookKey(b.source, b.slug)]?.newCount || 0;
+    return (bn > 0 ? 1 : 0) - (an > 0 ? 1 : 0);
+  });
+
+  const stats = getReadingStats();
+  const radarStatus = el('div', { class: 'detail-meta', style: 'margin-bottom:8px' });
+  const scanBtn = el('button', {
+    class: 'btn btn-primary',
+    style: 'min-height:36px;padding:0 10px;font-size:12.5px',
+    type: 'button',
+    text: '🔔 Quét mới',
+    async onClick() {
+      const seen = new Set();
+      const targets = [];
+      for (const p of progress) {
+        const k = bookKey(p.source, p.slug);
+        if (seen.has(k)) continue;
+        seen.add(k);
+        targets.push({
+          source: p.source || 'truyencv',
+          slug: p.slug,
+          lastChapterSlug: p.chapterSlug || '',
+          lastChapterTitle: p.chapterTitle || '',
+          lastChapterNumber: extractChapterNum(p.chapterTitle) || 0,
+        });
+      }
+      for (const b of saved) {
+        const k = bookKey(b.source, b.slug);
+        if (seen.has(k)) continue;
+        seen.add(k);
+        targets.push({ source: b.source || 'truyencv', slug: b.slug, lastChapterSlug: '', lastChapterTitle: '', lastChapterNumber: 0 });
+      }
+      if (!targets.length) return;
+      scanBtn.disabled = true;
+      radarStatus.textContent = `Đang quét chương mới cho ${targets.length} truyện...`;
+      try {
+        const nextMap = await scanLibraryUpdates(targets);
+        const withNew = Object.values(nextMap).filter((r) => r?.newCount > 0).length;
+        renderLibrary();
+        showToast(withNew > 0 ? `🔔 Có ${withNew} truyện có chương mới!` : '✅ Đã kiểm tra — chưa có chương mới.');
+      } catch (err) {
+        radarStatus.textContent = err.message;
+        scanBtn.disabled = false;
+      }
+    },
+  });
+
   const page = el(
     'div',
     { class: 'page' },
@@ -1359,8 +1616,22 @@ function renderLibrary() {
       'div',
       { class: 'page-header' },
       el('h1', { style: 'flex:1', text: 'Tủ truyện' }),
-      el('button', { class: 'btn', style: 'min-height:36px;padding:0 12px;font-size:13px', type: 'button', text: '💾 Sao lưu', onClick: openBackupSheet })
-    )
+      (progress.length > 0 || saved.length > 0) && scanBtn,
+      el('button', { class: 'btn', style: 'min-height:36px;padding:0 10px;font-size:12.5px', type: 'button', text: '💾 Sao lưu', onClick: openBackupSheet })
+    ),
+    el(
+      'div',
+      { class: 'stats-card' },
+      el(
+        'div',
+        { class: 'stats-grid' },
+        el('div', { class: 'stat-cell' }, el('span', { class: 'stat-val', text: String(stats.todayChapters) }), el('span', { class: 'stat-lbl', text: 'Hôm nay' })),
+        el('div', { class: 'stat-cell' }, el('span', { class: 'stat-val', text: String(stats.weekChapters) }), el('span', { class: 'stat-lbl', text: '7 ngày' })),
+        el('div', { class: 'stat-cell' }, el('span', { class: 'stat-val', text: `${stats.streakDays}d` }), el('span', { class: 'stat-lbl', text: 'Chuỗi ngày' })),
+        el('div', { class: 'stat-cell' }, el('span', { class: 'stat-val', text: String(stats.totalChapters) }), el('span', { class: 'stat-lbl', text: 'Tổng ch.' }))
+      )
+    ),
+    radarStatus
   );
 
   if (!progress.length && !saved.length) {
@@ -1375,19 +1646,32 @@ function renderLibrary() {
       el(
         'div',
         { class: 'list' },
-        progress.map((p) =>
-          el(
+        progress.map((p) => {
+          const info = radar[bookKey(p.source, p.slug)];
+          const badge = info?.newCount > 0
+            ? el('a', {
+              class: 'badge-new',
+              href: info.latestSlug ? readHref(p.source, p.slug, info.latestSlug) : bookHref(p.source, p.slug),
+              text: `+${info.newCount} mới`,
+            })
+            : null;
+          return el(
             'div',
             { class: 'book-row' },
             el(
               'a',
               { href: readHref(p.source, p.slug, p.chapterSlug), style: 'display:flex;align-items:center;gap:12px;flex:1;min-width:0' },
               coverImg(p.cover, p.title),
-              el('div', { class: 'book-row-body' }, el('div', { class: 'book-row-title', text: p.title || p.slug }), el('div', { class: 'book-row-meta' }, el('span', { class: 'source-tag', text: sourceName(p.source) }), p.chapterTitle || p.chapterSlug))
+              el(
+                'div',
+                { class: 'book-row-body' },
+                el('div', { class: 'book-row-title' }, p.title || p.slug, badge),
+                el('div', { class: 'book-row-meta' }, el('span', { class: 'source-tag', text: sourceName(p.source) }), p.chapterTitle || p.chapterSlug)
+              )
             ),
             el('button', { class: 'tiny-btn', type: 'button', 'aria-label': 'Xóa', text: '✕', onClick() { removeProgress(p.source, p.slug); renderLibrary(); } })
-          )
-        )
+          );
+        })
       )
     );
   }
@@ -1552,7 +1836,8 @@ async function renderBook(token, source, slug) {
           'div',
           { class: 'detail-sub-actions' },
           book.firstChapter && el('a', { class: 'btn', href: readHref(source, book.firstChapter.bookSlug, book.firstChapter.chapterSlug), text: 'Chương 1' }),
-          el('button', { class: 'btn', type: 'button', text: '🧠 Sổ tay', onClick: () => openNotebookSheet({ source, bookSlug: slug, bookTitle: book.title, contextText: book.description || '' }) })
+          el('button', { class: 'btn', type: 'button', text: '🧠 Sổ tay', onClick: () => openNotebookSheet({ source, bookSlug: slug, bookTitle: book.title, contextText: book.description || '' }) }),
+          el('button', { class: 'btn', type: 'button', style: 'grid-column:span 2', text: '📖 Từ điển Convert (sửa tên / lọc rác)', onClick: () => openGlossarySheet({ source, bookSlug: slug, bookTitle: book.title }) })
         )
       ),
       startSlug &&
@@ -1649,6 +1934,27 @@ function openSettingsSheet() {
     },
   });
 
+  const autoModes = [
+    { id: 'off', label: 'Tắt' },
+    { id: 'fix_font', label: 'Sửa font' },
+    { id: 'polish', label: 'Dịch mượt' },
+  ];
+  const autoAiBtns = autoModes.map((m) =>
+    el('button', {
+      class: `btn${s.autoAiMode === m.id ? ' btn-primary' : ''}`,
+      style: 'min-height:36px;padding:0 10px;font-size:12.5px',
+      type: 'button',
+      text: m.label,
+      onClick() {
+        s = saveSettings({ autoAiMode: m.id });
+        autoAiBtns.forEach((b, i) => b.classList.toggle('btn-primary', autoModes[i].id === m.id));
+        if (m.id !== 'off' && !serverAiReady && !getUserGeminiKey()) {
+          openAiKeySheet();
+        }
+      },
+    })
+  );
+
   overlayEl.replaceChildren(
     el(
       'div',
@@ -1659,17 +1965,25 @@ function openSettingsSheet() {
       el('div', { class: 'setting-row' }, el('span', { class: 'setting-label', text: 'Giãn dòng' }), el('div', { class: 'stepper' }, el('button', { class: 'btn', type: 'button', text: '−', onClick() { const n = Math.max(1.5, Number((s.lineHeight - 0.1).toFixed(2))); s = saveSettings({ lineHeight: n }); lhVal.textContent = n.toFixed(2); } }), lhVal, el('button', { class: 'btn', type: 'button', text: '+', onClick() { const n = Math.min(2.1, Number((s.lineHeight + 0.1).toFixed(2))); s = saveSettings({ lineHeight: n }); lhVal.textContent = n.toFixed(2); } }))),
       el('div', { class: 'setting-row' }, el('span', { class: 'setting-label', text: 'Phông chữ' }), el('div', { class: 'stepper' }, fontSystemBtn, fontSerifBtn)),
       el('div', { class: 'setting-row' }, el('span', { class: 'setting-label', text: 'Cuộn vô tận' }), el('div', { class: 'stepper' }, infBtn)),
+      el('div', { class: 'setting-row' }, el('span', { class: 'setting-label', text: 'Tự động AI' }), el('div', { class: 'stepper', style: 'gap:4px' }, autoAiBtns)),
       el(
         'div',
         { class: 'detail-sub-actions' },
         el('button', { class: 'btn btn-primary', type: 'button', text: '✨ Cài đặt AI Key', onClick: () => openAiKeySheet() }),
+        el('button', { class: 'btn', type: 'button', text: '📖 Từ điển chung', onClick: () => openGlossarySheet({ source: '', bookSlug: '', bookTitle: 'Áp dụng cho mọi truyện' }) })
+      ),
+      el(
+        'div',
+        { class: 'detail-sub-actions' },
         el('button', {
           class: 'btn',
+          style: 'grid-column:span 2',
           type: 'button',
           text: 'Xóa cache offline',
           async onClick() {
             await clearOfflineChapters();
             closeOverlay();
+            showToast('Đã xóa cache chương offline.');
           },
         })
       )
@@ -1811,13 +2125,40 @@ function launchTts(chapState, { preserveTimer = false, onNeedNextChapter } = {})
   stopAutoScroll();
   const pNodes = [...chapState.bodyEl.querySelectorAll('p')];
   if (!pNodes.length) return;
-  const texts = (chapState.aiMode && chapState.aiCache?.[chapState.aiMode]) || chapState.chap.paragraphs;
+  const texts = typeof chapState.getTexts === 'function'
+    ? chapState.getTexts()
+    : ((chapState.aiMode && chapState.aiCache?.[chapState.aiMode]) || chapState.chap.paragraphs);
 
+  const curState = tts.getState();
   const playBtn = el('button', { class: 'tts-btn primary', type: 'button', text: '⏸', onClick: () => tts.togglePause() });
+  const modeBtn = el('button', {
+    class: `tts-btn${curState.mode === 'ai' ? ' primary' : ''}`,
+    type: 'button',
+    text: curState.mode === 'ai' ? '🎙️ AI' : '🔊 iOS',
+    title: 'Đổi giọng AI / giọng máy iOS',
+    onClick() {
+      const next = tts.getState().mode === 'ai' ? 'ios' : 'ai';
+      if (next === 'ai' && !serverAiReady && !getUserGeminiKey()) {
+        openAiKeySheet(() => tts.setMode('ai'));
+        return;
+      }
+      tts.setMode(next);
+    },
+  });
+  const voiceBtn = el('button', {
+    class: `tts-btn${curState.mode === 'ai' ? '' : ' hidden'}`,
+    type: 'button',
+    text: curState.voiceName,
+    onClick() {
+      const voices = tts.AI_VOICES || ['Kore', 'Zephyr', 'Orus', 'Puck'];
+      const idx = voices.indexOf(tts.getState().voiceName);
+      tts.setVoice(voices[(idx + 1) % voices.length]);
+    },
+  });
   const rateBtn = el('button', {
     class: 'tts-btn',
     type: 'button',
-    text: `${tts.getState().rate}x`,
+    text: `${curState.rate}x`,
     onClick() {
       const cur = tts.getState().rate;
       const idx = TTS_RATES.indexOf(cur);
@@ -1827,7 +2168,7 @@ function launchTts(chapState, { preserveTimer = false, onNeedNextChapter } = {})
   const timerBtn = el('button', {
     class: 'tts-btn',
     type: 'button',
-    text: TIMER_LABELS[tts.getState().timerMode] || '⏱ Tắt',
+    text: TIMER_LABELS[curState.timerMode] || '⏱ Tắt',
     onClick() {
       const cur = tts.getState().timerMode;
       const idx = TIMER_MODES.indexOf(cur);
@@ -1844,6 +2185,8 @@ function launchTts(chapState, { preserveTimer = false, onNeedNextChapter } = {})
     playBtn,
     el('button', { class: 'tts-btn', type: 'button', text: '›', 'aria-label': 'Đoạn sau', onClick: () => tts.step(1) }),
     metaEl,
+    modeBtn,
+    voiceBtn,
     rateBtn,
     timerBtn,
     el('button', { class: 'tts-btn', type: 'button', text: '✕', 'aria-label': 'Tắt nghe', onClick: () => { tts.stop(); ttsBarEl?.remove(); ttsBarEl = null; } })
@@ -1862,12 +2205,25 @@ function launchTts(chapState, { preserveTimer = false, onNeedNextChapter } = {})
     paragraphs: texts,
     startIndex: 0,
     preserveTimer,
+    fetchAiAudio: fetchAiTtsBlob,
+    onError(msg) {
+      showToast(`⚠️ ${msg}`, 3200);
+      if (/Gemini API Key/i.test(msg)) {
+        setTimeout(() => openAiKeySheet(), 400);
+      }
+    },
     onIndexChange: highlight,
     onStateChange(st) {
-      playBtn.textContent = st.paused ? '▶' : '⏸';
+      playBtn.textContent = st.paused ? '▶' : (st.loading ? '…' : '⏸');
+      modeBtn.classList.toggle('primary', st.mode === 'ai');
+      modeBtn.textContent = st.mode === 'ai' ? '🎙️ AI' : '🔊 iOS';
+      voiceBtn.classList.toggle('hidden', st.mode !== 'ai');
+      voiceBtn.textContent = st.voiceName;
       rateBtn.textContent = `${st.rate}x`;
       timerBtn.textContent = st.remainingSec > 0 ? `⏱ ${formatCountdown(st.remainingSec)}` : (TIMER_LABELS[st.timerMode] || '⏱ Tắt');
-      metaEl.textContent = st.total ? `${st.index + 1}/${st.total} · ${chapState.chap.chapterTitle || ''}` : '';
+      metaEl.textContent = st.loading
+        ? 'Đang tạo giọng AI...'
+        : (st.total ? `${st.index + 1}/${st.total} · ${chapState.chap.chapterTitle || ''}` : '');
       if (!st.active && ttsBarEl) {
         ttsBarEl.remove();
         ttsBarEl = null;
@@ -1959,6 +2315,7 @@ async function renderReader(token, source, bookSlug, chapterSlug) {
         next: chap.next,
       };
       hudTitle.textContent = readerState.bookTitle;
+      recordChapterRead(source, bookSlug, chap.chapterSlug);
       saveProgress({
         source,
         slug: bookSlug,
@@ -2054,6 +2411,35 @@ async function renderReader(token, source, bookSlug, chapterSlug) {
       return loadNextInline(true);
     };
 
+    const aiPrefetching = new Set();
+    const prefetchNextChapterAi = async (chap) => {
+      const autoMode = getSettings().autoAiMode;
+      if (!autoMode || autoMode === 'off' || !chap?.next) return;
+      if (!serverAiReady && !getUserGeminiKey()) return;
+      const nextSlug = chap.next.chapterSlug;
+      if (getCachedPolish(source, bookSlug, nextSlug, autoMode) || aiPrefetching.has(nextSlug)) return;
+      aiPrefetching.add(nextSlug);
+      try {
+        const nqs = new URLSearchParams({ source, book: chap.next.bookSlug, chapter: nextSlug });
+        const nextData = await apiGet(`/api/chapter?${nqs.toString()}`);
+        if (token !== routeToken || !nextData?.paragraphs?.length) return;
+        await polishChapter({
+          source,
+          bookSlug,
+          chapterSlug: nextSlug,
+          bookTitle: nextData.bookTitle || readerState?.bookTitle,
+          chapterTitle: nextData.chapterTitle,
+          paragraphs: nextData.paragraphs,
+          mode: autoMode,
+        });
+        if (token === routeToken) showToast(`⚡ AI đã chuẩn bị sẵn chương kế (${nextData.chapterTitle || 'mới'})`);
+      } catch {
+        // silent background prefetch failure
+      } finally {
+        aiPrefetching.delete(nextSlug);
+      }
+    };
+
     function buildChapterBlock(chap, isFirst) {
       const fixCache = getCachedPolish(source, bookSlug, chap.chapterSlug, 'fix_font');
       const polCache = getCachedPolish(source, bookSlug, chap.chapterSlug, 'polish');
@@ -2063,13 +2449,52 @@ async function renderReader(token, source, bookSlug, chapterSlug) {
         aiMode: fixCache ? 'fix_font' : (polCache ? 'polish' : null),
         bodyEl: el('div', { class: 'reader-body' }),
       };
+      chapState.getTexts = () => {
+        const activeList = chapState.aiMode ? chapState.aiCache[chapState.aiMode] : null;
+        return applyGlossary(activeList || (chap.paragraphs || []), source, bookSlug);
+      };
       loadedChapters.push(chapState);
 
       const renderParagraphs = () => {
-        const activeList = chapState.aiMode ? chapState.aiCache[chapState.aiMode] : null;
-        const list = activeList || (chap.paragraphs || []);
+        const list = chapState.getTexts();
+        if (!list.length) {
+          chapState.bodyEl.replaceChildren(el('div', { class: 'state', text: 'Chương này không có nội dung hoặc đang bị khóa VIP.' }));
+          return;
+        }
         chapState.bodyEl.replaceChildren(
-          ...(list.length ? list.map((p) => el('p', { text: p })) : [el('div', { class: 'state', text: 'Chương này không có nội dung hoặc đang bị khóa VIP.' })])
+          ...list.map((text) => {
+            const hl = isHighlighted(source, bookSlug, chap.chapterSlug, text);
+            const pNode = el('p', { class: hl ? 'highlighted' : '', text });
+            let pressTimer = null;
+            const flip = () => {
+              const added = toggleHighlight(source, bookSlug, {
+                chapterSlug: chap.chapterSlug,
+                chapterTitle: chap.chapterTitle,
+                text,
+              });
+              pNode.classList.toggle('highlighted', added);
+              showToast(added ? '🔖 Đã lưu trích dẫn vào Sổ tay' : 'Đã bỏ đánh dấu đoạn văn');
+            };
+            pNode.addEventListener('dblclick', (e) => {
+              e.stopPropagation();
+              flip();
+            });
+            pNode.addEventListener('touchstart', () => {
+              pressTimer = setTimeout(() => {
+                pressTimer = null;
+                flip();
+              }, 520);
+            }, { passive: true });
+            const cancelPress = () => {
+              if (pressTimer) {
+                clearTimeout(pressTimer);
+                pressTimer = null;
+              }
+            };
+            pNode.addEventListener('touchend', cancelPress, { passive: true });
+            pNode.addEventListener('touchmove', cancelPress, { passive: true });
+            return pNode;
+          })
         );
       };
       renderParagraphs();
@@ -2082,8 +2507,8 @@ async function renderReader(token, source, bookSlug, chapterSlug) {
         polishBtn.textContent = chapState.aiMode === 'polish' ? '↩ Bản gốc' : '✨ Dịch mượt';
       };
 
-      const runAiMode = async (mode) => {
-        if (chapState.aiMode === mode) {
+      const runAiMode = async (mode, { silent = false } = {}) => {
+        if (!silent && chapState.aiMode === mode) {
           chapState.aiMode = null;
           statusNote.textContent = 'Đang xem bản gốc.';
           syncAiButtons();
@@ -2122,9 +2547,11 @@ async function renderReader(token, source, bookSlug, chapterSlug) {
           syncAiButtons();
           renderParagraphs();
         } catch (err) {
-          statusNote.textContent = err.message;
-          if (/Gemini API Key/i.test(err.message)) {
-            setTimeout(() => openAiKeySheet(() => runAiMode(mode)), 350);
+          if (!silent) {
+            statusNote.textContent = err.message;
+            if (/Gemini API Key/i.test(err.message)) {
+              setTimeout(() => openAiKeySheet(() => runAiMode(mode)), 350);
+            }
           }
         } finally {
           fixFontBtn.disabled = false;
@@ -2150,6 +2577,18 @@ async function renderReader(token, source, bookSlug, chapterSlug) {
         { class: 'vip-toolbar' },
         fixFontBtn,
         polishBtn,
+        el('button', {
+          class: 'vip-chip',
+          type: 'button',
+          text: '📖 Từ điển',
+          onClick: () =>
+            openGlossarySheet({
+              source,
+              bookSlug,
+              bookTitle: chap.bookTitle || readerState?.bookTitle,
+              onChanged: () => loadedChapters.forEach((c) => c.rerender?.()),
+            }),
+        }),
         el('button', {
           class: 'vip-chip',
           type: 'button',
@@ -2205,6 +2644,16 @@ async function renderReader(token, source, bookSlug, chapterSlug) {
             }),
         })
       );
+      chapState.rerender = renderParagraphs;
+
+      // #1 Zero-Wait Auto-AI for current chapter + silent prefetch for next chapter.
+      const autoMode = getSettings().autoAiMode;
+      if (autoMode && autoMode !== 'off' && (serverAiReady || getUserGeminiKey())) {
+        if (!chapState.aiCache[autoMode]) {
+          runAiMode(autoMode, { silent: true });
+        }
+        prefetchNextChapterAi(chap);
+      }
 
       const isPossiblyLocked = (chap.paragraphs || []).length <= 2;
       const vipBanner = isPossiblyLocked

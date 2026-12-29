@@ -13,7 +13,7 @@ import * as truyencv from '../lib/sources/truyencv.js';
 import * as truyenfull from '../lib/sources/truyenfull.js';
 import * as wetruyen from '../lib/sources/wetruyen.js';
 import * as truyendoc from '../lib/sources/truyendoc.js';
-import { extractJson, resolveGeminiKey, polishParagraphs } from '../lib/ai.js';
+import { extractJson, resolveGeminiKey, polishParagraphs, pcmToWavBuffer, askStoryQuestion, synthesizeSpeech } from '../lib/ai.js';
 import { normalizeTitle, titleScore, extractChapterNumber } from '../lib/switch-source.js';
 
 test('html helpers and validators handle Vietnamese entities and block traversal', () => {
@@ -218,6 +218,23 @@ test('ai helpers parse fenced JSON, validate Gemini API key and mode', async () 
   }
   await assert.rejects(() => polishParagraphs({ apiKey: 'AIzaSyA1234567890_abcdefghij', paragraphs: ['hi'], mode: 'bad_mode' }));
   await assert.rejects(() => polishParagraphs({ apiKey: 'AIzaSyA1234567890_abcdefghij', paragraphs: [], mode: 'fix_font' }));
+});
+
+test('pcmToWavBuffer creates valid 44-byte RIFF/WAVE header and AI Q&A/TTS validate input', async () => {
+  const pcm = Buffer.alloc(4800, 0);
+  const wav = pcmToWavBuffer(pcm, 24000, 1, 16);
+  assert.equal(wav.length, 44 + pcm.length);
+  assert.equal(wav.toString('ascii', 0, 4), 'RIFF');
+  assert.equal(wav.readUInt32LE(4), 36 + pcm.length);
+  assert.equal(wav.toString('ascii', 8, 12), 'WAVE');
+  assert.equal(wav.readUInt32LE(24), 24000);
+  assert.equal(wav.readUInt32LE(40), pcm.length);
+
+  const key = 'AQ.Ab8RN6L_testKeyWithDot1234567890abcdef';
+  await assert.rejects(() => askStoryQuestion({ apiKey: key, question: '', contextText: 'ctx' }));
+  await assert.rejects(() => askStoryQuestion({ apiKey: key, question: 'ai?', contextText: '' }));
+  await assert.rejects(() => synthesizeSpeech({ apiKey: key, text: '' }));
+  await assert.rejects(() => synthesizeSpeech({ apiKey: key, text: 'a'.repeat(1300) }));
 });
 
 test('switch-source helpers normalize titles and extract chapter numbers', () => {

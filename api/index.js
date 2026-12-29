@@ -1,7 +1,7 @@
 import { ValidationError } from '../lib/http.js';
 import { listSources, getSource, getAllHome, searchAllSources } from '../lib/sources/index.js';
-import { resolveGeminiKey, testGeminiKey, polishParagraphs, recapStory } from '../lib/ai.js';
-import { switchSource } from '../lib/switch-source.js';
+import { resolveGeminiKey, testGeminiKey, polishParagraphs, recapStory, askStoryQuestion, synthesizeSpeech } from '../lib/ai.js';
+import { switchSource, extractChapterNumber } from '../lib/switch-source.js';
 
 function sendJson(res, status, data, cacheControl) {
   const body = JSON.stringify(data);
@@ -75,6 +75,88 @@ export default async function handler(req, res) {
           text: body?.text,
         });
         return sendJson(res, 200, data);
+      }
+      if (pathname === '/api/ai/ask') {
+        const apiKey = resolveGeminiKey(req.headers['x-gemini-key']);
+        const body = await readJsonBody(req);
+        const data = await askStoryQuestion({
+          apiKey,
+          bookTitle: body?.bookTitle,
+          chapterTitle: body?.chapterTitle,
+          contextText: body?.contextText,
+          question: body?.question,
+        });
+        return sendJson(res, 200, data);
+      }
+      if (pathname === '/api/ai/tts') {
+        const apiKey = resolveGeminiKey(req.headers['x-gemini-key']);
+        const body = await readJsonBody(req);
+        const { audioBuffer, mimeType, model } = await synthesizeSpeech({
+          apiKey,
+          text: body?.text,
+          voiceName: body?.voiceName,
+        });
+        res.writeHead(200, {
+          'Content-Type': mimeType || 'audio/wav',
+          'Content-Length': String(audioBuffer.length),
+          'Cache-Control': 'no-store',
+          'X-AI-Model': model,
+        });
+        res.end(audioBuffer);
+        return;
+      }
+      if (pathname === '/api/updates') {
+        const body = await readJsonBody(req);
+        const list = Array.isArray(body?.books) ? body.books.slice(0, 15) : [];
+        if (!list.length) {
+          return sendJson(res, 200, { results: [] });
+        }
+        const settled = await Promise.allSettled(
+          list.map(async (b) => {
+            const src = getSource(b?.source);
+            const book = await src.getBook(String(b?.slug || ''));
+            const candidates = [
+              book.lastChapter,
+              book.chapters?.[0],
+              book.chapters?.[book.chapters.length - 1],
+            ].filter(Boolean);
+
+            let latestChap = null;
+            let latestFromChap = 0;
+            for (const c of candidates) {
+              const num = Number(c.number) || extractChapterNumber(c.title) || extractChapterNumber(c.chapterSlug) || 0;
+              if (!latestChap || num > latestFromChap) {
+                latestChap = c;
+                latestFromChap = num;
+              }
+            }
+            const currentNum = Number(b?.lastChapterNumber)
+              || extractChapterNumber(b?.lastChapterTitle)
+              || extractChapterNumber(b?.lastChapterSlug)
+              || 0;
+            const latestNum = Math.max(latestFromChap, Number(book.chapterCount) || 0);
+            const newCount = currentNum > 0 && latestNum > currentNum
+              ? latestNum - currentNum
+              : (latestChap && b?.lastChapterSlug && latestChap.chapterSlug !== b.lastChapterSlug && latestNum === 0 ? 1 : 0);
+
+            return {
+              source: src.meta.id,
+              slug: book.slug,
+              latestSlug: latestChap?.chapterSlug || '',
+              latestTitle: latestChap?.title || '',
+              latestNumber: latestNum,
+              newCount,
+              status: book.status || '',
+              checkedAt: Date.now(),
+            };
+          })
+        );
+        const results = settled.map((r, i) => (
+          r.status === 'fulfilled'
+            ? r.value
+            : { source: list[i]?.source || '', slug: list[i]?.slug || '', error: true, newCount: 0, checkedAt: Date.now() }
+        ));
+        return sendJson(res, 200, { results });
       }
       return sendJson(res, 405, { error: 'Method not allowed' });
     }
