@@ -43,8 +43,8 @@ function encodePng(size, drawPixel) {
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(size, 0);
   ihdr.writeUInt32BE(size, 4);
-  ihdr[8] = 8; // bit depth
-  ihdr[9] = 6; // RGBA
+  ihdr[8] = 8;
+  ihdr[9] = 6;
   const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
   return Buffer.concat([
     sig,
@@ -55,33 +55,28 @@ function encodePng(size, drawPixel) {
 }
 
 function drawBookIcon(x, y, size) {
-  // Normalized coords in [-1, 1]
   const u = (x / (size - 1)) * 2 - 1;
   const v = (y / (size - 1)) * 2 - 1;
-  const bg = [11, 11, 14, 255];      // #0b0b0e
-  const amber = [245, 158, 11, 255]; // #f59e0b
-  const soft = [251, 191, 36, 255];  // #fbbf24
+  const bg = [75, 117, 86, 255];      // TruyenCV jade green #4b7556
+  const cream = [234, 228, 211, 255]; // TruyenCV warm paper #EAE4D3
+  const white = [255, 255, 255, 255];
 
-  // Open-book silhouette with gentle curved top/bottom edges
   const ax = Math.abs(u);
   if (ax > 0.035 && ax < 0.56) {
     const curve = -0.09 * Math.sin(((ax - 0.035) / 0.525) * Math.PI);
     const top = -0.34 + curve;
     const bot = 0.34 + curve * 0.7;
     if (v >= top && v <= bot) {
-      // Hollow inner page lines feel via subtle border
-      const inLeftOrRightBorder = ax < 0.1 || ax > 0.5 || v < top + 0.065 || v > bot - 0.065;
-      if (inLeftOrRightBorder) return amber;
-      // Three page lines inside each page
+      const border = ax < 0.1 || ax > 0.5 || v < top + 0.065 || v > bot - 0.065;
+      if (border) return white;
       const lv = (v - top) / (bot - top);
-      if (ax > 0.15 && ax < 0.44 && (Math.abs(lv - 0.32) < 0.025 || Math.abs(lv - 0.52) < 0.025 || Math.abs(lv - 0.72) < 0.025)) {
-        return soft;
+      if (ax > 0.15 && ax < 0.44 && (Math.abs(lv - 0.32) < 0.028 || Math.abs(lv - 0.52) < 0.028 || Math.abs(lv - 0.72) < 0.028)) {
+        return cream;
       }
       return bg;
     }
   }
-  // Center spine bar
-  if (ax <= 0.03 && v >= -0.32 && v <= 0.36) return amber;
+  if (ax <= 0.03 && v >= -0.32 && v <= 0.36) return white;
   return bg;
 }
 

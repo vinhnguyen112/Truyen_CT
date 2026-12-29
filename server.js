@@ -74,7 +74,7 @@ const server = http.createServer((req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
-  console.log('Doc Truyen Reader (4 nguon) dang chay:');
+  console.log('TruyenCV Reader (TruyenCV + TruyenFull) dang chay:');
   console.log(`  May tinh:  http://localhost:${PORT}`);
   for (const ip of getLanIps()) {
     console.log(`  iPhone 12: http://${ip.address}:${PORT}  (${ip.name})`);

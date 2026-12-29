@@ -1,10 +1,10 @@
 {
-  "name": "Đọc Truyện",
-  "short_name": "Đọc Truyện",
+  "name": "TruyenCV Reader",
+  "short_name": "TruyenCV",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#000000",
-  "theme_color": "#000000",
+  "background_color": "#f5f6f7",
+  "theme_color": "#4b7556",
   "icons": [
     {
       "src": "/icon-180.png",

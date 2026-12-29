@@ -30,6 +30,11 @@ export default async function handler(req, res) {
         const data = await src.getHome();
         return sendJson(res, 200, data, 'public, max-age=120');
       }
+      case '/api/ranking': {
+        const src = getSource(sourceId);
+        const data = await src.getRanking(sp.get('tab') || 'views', sp.get('range') || 'all_time', sp.get('page'));
+        return sendJson(res, 200, data, 'public, max-age=180');
+      }
       case '/api/list': {
         const src = getSource(sourceId);
         const data = await src.getList(sp.get('type'), sp.get('slug'), sp.get('page'));
@@ -53,9 +58,24 @@ export default async function handler(req, res) {
       }
       case '/api/chapters': {
         const src = getSource(sourceId);
-        const key = sp.get('slug') || sp.get('bid');
-        const data = await src.getChapters(key, sp.get('page'));
+        const key = src.meta.id === 'truyencv'
+          ? (sp.get('bid') || sp.get('slug'))
+          : (sp.get('slug') || sp.get('bid'));
+        const data = await src.getChapters(key, sp.get('page'), sp.get('slug') || '');
         return sendJson(res, 200, data, 'public, max-age=300');
+      }
+      case '/api/search-chapters': {
+        const src = getSource(sourceId);
+        if (typeof src.searchChapters !== 'function') {
+          throw new ValidationError('Nguồn này chưa hỗ trợ tìm chương trên server');
+        }
+        const data = await src.searchChapters(
+          sp.get('bid') || sp.get('slug'),
+          sp.get('q'),
+          sp.get('page'),
+          sp.get('slug') || ''
+        );
+        return sendJson(res, 200, data, 'public, max-age=120');
       }
       case '/api/chapter': {
         const src = getSource(sourceId);
