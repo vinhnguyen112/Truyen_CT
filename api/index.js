@@ -53,9 +53,7 @@ export default async function handler(req, res) {
       }
       case '/api/chapters': {
         const src = getSource(sourceId);
-        const key = src.meta.id === 'metruyenchu'
-          ? (sp.get('bid') || sp.get('slug'))
-          : (sp.get('slug') || sp.get('bid'));
+        const key = sp.get('slug') || sp.get('bid');
         const data = await src.getChapters(key, sp.get('page'));
         return sendJson(res, 200, data, 'public, max-age=300');
       }

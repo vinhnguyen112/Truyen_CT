@@ -21,8 +21,6 @@ const FALLBACK_SOURCES = [
   },
   { id: 'truyenhh', name: 'TruyenHH', filters: [] },
   { id: 'truyentv', name: 'TruyenTV', filters: [] },
-  { id: 'sstruyen', name: 'SSTruyen', filters: [] },
-  { id: 'metruyenchu', name: 'MeTruyenChu', filters: [] },
   { id: 'truyenyy', name: 'TruyenYY', filters: [] },
 ];
 
@@ -50,7 +48,7 @@ let readerState = null;
 let routeToken = 0;
 
 function sourceName(id) {
-  return sourcesList.find((s) => s.id === id)?.name || id || 'MeTruyenChu';
+  return sourcesList.find((s) => s.id === id)?.name || id || 'TruyenFull';
 }
 
 function sourceFilters(id) {
@@ -58,7 +56,7 @@ function sourceFilters(id) {
 }
 
 function bookKey(source, slug) {
-  return `${source || 'metruyenchu'}:${slug}`;
+  return `${source || 'truyenfull'}:${slug}`;
 }
 
 function readStore(key, fallback) {
@@ -90,7 +88,7 @@ function setActiveSource(id) {
 function getLibrary() {
   const list = readStore(STORAGE_KEYS.library, []);
   if (!Array.isArray(list)) return [];
-  return list.map((b) => ({ ...b, source: b.source || 'metruyenchu' }));
+  return list.map((b) => ({ ...b, source: b.source || 'truyenfull' }));
 }
 
 function isSaved(source, slug) {
@@ -99,7 +97,7 @@ function isSaved(source, slug) {
 }
 
 function toggleSaved(book) {
-  const src = book.source || 'metruyenchu';
+  const src = book.source || 'truyenfull';
   const k = bookKey(src, book.slug);
   const list = getLibrary();
   const idx = list.findIndex((b) => bookKey(b.source, b.slug) === k);
@@ -125,14 +123,14 @@ function getProgressMap() {
 
 function getProgress(source, slug) {
   const map = getProgressMap();
-  return map[bookKey(source, slug)] || (source === 'metruyenchu' ? map[slug] : null) || null;
+  return map[bookKey(source, slug)] || (source === 'truyenfull' ? map[slug] : null) || null;
 }
 
 function saveProgress(entry) {
-  const src = entry.source || 'metruyenchu';
+  const src = entry.source || 'truyenfull';
   const k = bookKey(src, entry.slug);
   const map = getProgressMap();
-  const legacy = src === 'metruyenchu' ? map[entry.slug] : null;
+  const legacy = src === 'truyenfull' ? map[entry.slug] : null;
   if (legacy) delete map[entry.slug];
   map[k] = {
     ...(legacy || {}),
@@ -147,7 +145,7 @@ function saveProgress(entry) {
 function removeProgress(source, slug) {
   const map = getProgressMap();
   delete map[bookKey(source, slug)];
-  if (source === 'metruyenchu') delete map[slug];
+  if (source === 'truyenfull') delete map[slug];
   writeStore(STORAGE_KEYS.progress, map);
 }
 
@@ -283,15 +281,15 @@ function showError(message, retryFn) {
 }
 
 function bookHref(source, slug) {
-  return `#/book/${encodeURIComponent(source || 'metruyenchu')}/${encodeURIComponent(slug)}`;
+  return `#/book/${encodeURIComponent(source || 'truyenfull')}/${encodeURIComponent(slug)}`;
 }
 
 function readHref(source, bookSlug, chapterSlug) {
-  return `#/read/${encodeURIComponent(source || 'metruyenchu')}/${encodeURIComponent(bookSlug)}/${encodeURIComponent(chapterSlug)}`;
+  return `#/read/${encodeURIComponent(source || 'truyenfull')}/${encodeURIComponent(bookSlug)}/${encodeURIComponent(chapterSlug)}`;
 }
 
 function renderBookRow(item, showSource = false) {
-  const src = item.source || 'metruyenchu';
+  const src = item.source || 'truyenfull';
   const metaParts = [];
   if (item.author) metaParts.push(item.author);
   if (item.chapters) metaParts.push(`${item.chapters} chương`);
@@ -324,7 +322,7 @@ function renderLibrary() {
   setReaderMode(false);
   setActiveTab('library');
   const progress = Object.values(getProgressMap())
-    .map((p) => ({ ...p, source: p.source || 'metruyenchu' }))
+    .map((p) => ({ ...p, source: p.source || 'truyenfull' }))
     .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
   const saved = getLibrary();
 
@@ -401,7 +399,7 @@ function buildSourceBar(activeId, onPick, includeAll = false) {
       el('button', {
         class: `pill${activeId === 'all' ? ' active' : ''}`,
         type: 'button',
-        text: 'Tất cả 6 nguồn',
+        text: 'Tất cả 4 nguồn',
         onClick: () => onPick('all'),
       })
     );
@@ -645,12 +643,12 @@ async function renderSearch(token, query = '', source = 'all', pageNum = 1) {
 
   if (!query) {
     resultsBox.appendChild(
-      el('div', { class: 'state', text: 'Tìm một lần trên cả 6 nguồn truyện (hoặc chọn từng nguồn ở trên).' })
+      el('div', { class: 'state', text: 'Tìm một lần trên cả 4 nguồn truyện (hoặc chọn từng nguồn ở trên).' })
     );
     return;
   }
 
-  resultsBox.appendChild(el('div', { class: 'state', text: source === 'all' ? 'Đang tìm trên 6 nguồn...' : `Đang tìm trên ${sourceName(source)}...` }));
+  resultsBox.appendChild(el('div', { class: 'state', text: source === 'all' ? 'Đang tìm trên 4 nguồn...' : `Đang tìm trên ${sourceName(source)}...` }));
   try {
     const qs = new URLSearchParams({ q: query, source, page: String(pageNum) });
     const data = await apiGet(`/api/search?${qs.toString()}`);
@@ -1230,15 +1228,15 @@ function router() {
   if (parts[0] === 'search') return renderSearch(token, params.get('q') || '', params.get('source') || 'all', pageNum);
   if (parts[0] === 'list') {
     if (parts.length >= 4) return renderList(token, parts[1], parts[2], parts[3], pageNum);
-    if (parts.length === 3) return renderList(token, 'metruyenchu', parts[1], parts[2], pageNum);
+    if (parts.length === 3) return renderList(token, 'truyenfull', parts[1], parts[2], pageNum);
   }
   if (parts[0] === 'book') {
     if (parts.length >= 3) return renderBook(token, parts[1], parts[2]);
-    if (parts.length === 2) return renderBook(token, 'metruyenchu', parts[1]);
+    if (parts.length === 2) return renderBook(token, 'truyenfull', parts[1]);
   }
   if (parts[0] === 'read') {
     if (parts.length >= 4) return renderReader(token, parts[1], parts[2], parts[3]);
-    if (parts.length === 3) return renderReader(token, 'metruyenchu', parts[1], parts[2]);
+    if (parts.length === 3) return renderReader(token, 'truyenfull', parts[1], parts[2]);
   }
 
   renderDiscover(token);

@@ -10,25 +10,23 @@ import {
   cleanParagraphs,
 } from '../lib/http.js';
 import { listSources, getSource } from '../lib/sources/index.js';
-import * as metruyenchu from '../lib/sources/metruyenchu.js';
 import * as truyenyy from '../lib/sources/truyenyy.js';
 import * as truyenhh from '../lib/sources/truyenhh.js';
 import * as truyentv from '../lib/sources/truyentv.js';
 import * as truyenfull from '../lib/sources/truyenfull.js';
-import * as sstruyen from '../lib/sources/sstruyen.js';
 
 test('html helpers and validators handle Vietnamese entities and block traversal', () => {
   assert.equal(decodeEntities('T&#226;y M&#244;n Ti&#234;n Tộc'), 'Tây Môn Tiên Tộc');
   assert.equal(decodeEntities('&amp;lt;script&amp;gt;'), '&lt;script&gt;');
   assert.equal(stripTags('<b>Hello</b> <script>bad()</script> &nbsp; World'), 'Hello World');
-  assert.equal(normalizeUrl('/media/book/a.jpg', 'https://metruyenchu.com.vn'), 'https://metruyenchu.com.vn/media/book/a.jpg');
-  assert.equal(cleanSlug('https://metruyenchu.com.vn/tay-mon-tien-toc/'), 'tay-mon-tien-toc');
+  assert.equal(normalizeUrl('/media/book/a.jpg', 'https://truyenfull.live'), 'https://truyenfull.live/media/book/a.jpg');
+  assert.equal(cleanSlug('https://truyenfull.live/ga-kim-thoa/'), 'ga-kim-thoa');
   assert.equal(
     unwrapNextImage('/_next/image?url=https%3A%2F%2Fs2.ttyapi.site%2Fcover.webp&w=640&q=75', 'https://truyenyy.online'),
     'https://s2.ttyapi.site/cover.webp'
   );
 
-  assert.equal(assertSlug('tay-mon-tien-toc'), 'tay-mon-tien-toc');
+  assert.equal(assertSlug('ga-kim-thoa'), 'ga-kim-thoa');
   assert.equal(assertChapterSlug('chuong-2-c_ZWNdaer!Z1'), 'chuong-2-c_ZWNdaer!Z1');
   assert.equal(assertNumericId('91057'), '91057');
   assert.equal(assertListType('the-loai'), 'the-loai');
@@ -40,11 +38,13 @@ test('html helpers and validators handle Vietnamese entities and block traversal
   assert.throws(() => assertNumericId('12abc'));
 });
 
-test('source registry exposes 6 sources and rejects unknown id', () => {
+test('source registry exposes 4 sources and rejects unknown id', () => {
   const ids = listSources().map((s) => s.id);
-  assert.deepEqual(ids, ['truyenfull', 'truyenhh', 'truyentv', 'sstruyen', 'metruyenchu', 'truyenyy']);
+  assert.deepEqual(ids, ['truyenfull', 'truyenhh', 'truyentv', 'truyenyy']);
   assert.equal(getSource('').meta.id, 'truyenfull');
   assert.equal(getSource('truyenyy').meta.name, 'TruyenYY');
+  assert.throws(() => getSource('metruyenchu'));
+  assert.throws(() => getSource('sstruyen'));
   assert.throws(() => getSource('unknown-site'));
 });
 
@@ -54,36 +54,9 @@ test('cleanParagraphs strips scripts, ads, hidden spans, and watermark URLs', ()
     <p><span class="hidden" aria-hidden="true">abc Truyện đăng tại TruyenYY, vui lòng không sao chép xyz</span>Dòng hai.</p>
     <script>evil()</script>
     <p><a href="http://s.shopee.vn/foo">Quảng cáo</a></p>
-    <p>https://metruyenchu.com.vn</p>
+    <p>Truyện được đăng tải duy nhất tại TruyenTV: https://www.tvtruyen2.com/a/b</p>
   `);
   assert.deepEqual(paras, ['Dòng một.', 'Dòng hai.']);
-});
-
-test('metruyenchu parser handles book list &amp;page=2 and clean chapter', () => {
-  const list = metruyenchu.parseBookList(`
-    <h1>Tìm kiếm</h1>
-    <div class="truyen-list">
-      <div class="item">
-        <h3><a href="/truyen-a">Truyện A</a><i class="status status-full"></i></h3>
-        <p class="line"><span>Số chương :</span> 12</p>
-      </div>
-    </div>
-    <div class="phan-trang"><a class="btn-page" href="/search?q=tien&amp;page=2">2</a></div>
-  `, 1);
-  assert.equal(list.items.length, 1);
-  assert.equal(list.items[0].source, 'metruyenchu');
-  assert.equal(list.hasNext, true);
-
-  const chap = metruyenchu.parseChapter(`
-    <h1 class="current-book"><a href="/a">Truyện A</a></h1>
-    <h2 class="current-chapter"><a href="/a/c1">Chương 1</a></h2>
-    <div class="chapter_control"><a href='#' class='back disabled'></a><a href='/a/c2!_' class='next'></a></div>
-    <div class="truyen"><p>Nội dung sạch.</p><script>bad()</script></div>
-    <div class="chapter_wrap control-last"></div>
-  `, 'a', 'c1');
-  assert.equal(chap.prev, null);
-  assert.equal(chap.next.chapterSlug, 'c2!_');
-  assert.deepEqual(chap.paragraphs, ['Nội dung sạch.']);
 });
 
 test('truyenyy parser restores flex order:N paragraph sequence and strips watermarks', () => {
@@ -152,23 +125,4 @@ test('truyenfull parser extracts book detail chapters and chapter text', () => {
   assert.equal(chap.prev, null);
   assert.equal(chap.next.chapterSlug, 'chuong-2');
   assert.deepEqual(chap.paragraphs, ['Tuyết rơi.']);
-});
-
-test('sstruyen parser extracts chapter list and chapter content', () => {
-  const book = sstruyen.parseBookDetail(`
-    <h1 itemProp="name">Vân Sơ Lệnh</h1>
-    <a href="/doc-truyen/van-so-lenh-chuong-1-100">Đọc ngay</a>
-    <li itemProp="hasPart"><a href="/doc-truyen/van-so-lenh-chuong-2-101"><span itemProp="name">Chương 2</span></a></li>
-  `, 'van-so-lenh');
-  assert.equal(book.firstChapter.chapterSlug, 'van-so-lenh-chuong-1-100');
-  assert.equal(book.chapters[0].chapterSlug, 'van-so-lenh-chuong-2-101');
-
-  const chap = sstruyen.parseChapter(`
-    <h1>Chương 1</h1>
-    <a href="/truyen/van-so-lenh">Vân Sơ Lệnh</a>
-    <a href="/doc-truyen/van-so-lenh-chuong-2-101"><button aria-label="Chương tiếp theo">Sau</button></a>
-    <div class="wrapper prose max-w-none"><p>Đầu đau như búa bổ.</p></div>
-  `, 'van-so-lenh', 'van-so-lenh-chuong-1-100');
-  assert.equal(chap.next.chapterSlug, 'van-so-lenh-chuong-2-101');
-  assert.deepEqual(chap.paragraphs, ['Đầu đau như búa bổ.']);
 });
