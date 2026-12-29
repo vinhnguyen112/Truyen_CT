@@ -1,5 +1,7 @@
 import { ValidationError } from '../lib/http.js';
 import { listSources, getSource, searchAllSources } from '../lib/sources/index.js';
+import { resolveGeminiKey, polishParagraphs, recapStory } from '../lib/ai.js';
+import { switchSource } from '../lib/switch-source.js';
 
 function sendJson(res, status, data, cacheControl) {
   const body = JSON.stringify(data);
@@ -10,20 +12,86 @@ function sendJson(res, status, data, cacheControl) {
   res.end(body);
 }
 
-export default async function handler(req, res) {
-  if (req.method !== 'GET') {
-    return sendJson(res, 405, { error: 'Method not allowed' });
-  }
+async function readJsonBody(req, maxBytes = 65536) {
+  if (req.body && typeof req.body === 'object') return req.body;
+  if (typeof req.body === 'string') return JSON.parse(req.body);
 
+  return new Promise((resolve, reject) => {
+    let total = 0;
+    const chunks = [];
+    req.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        reject(new ValidationError('Dữ liệu gửi lên quá lớn'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      try {
+        const raw = Buffer.concat(chunks).toString('utf8');
+        resolve(raw ? JSON.parse(raw) : {});
+      } catch {
+        reject(new ValidationError('JSON không hợp lệ'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+export default async function handler(req, res) {
   const url = new URL(req.url || '/', 'http://localhost');
   const pathname = url.pathname.replace(/\/+$/, '');
   const sp = url.searchParams;
   const sourceId = sp.get('source') || '';
 
   try {
+    if (req.method === 'POST') {
+      if (pathname === '/api/ai/polish') {
+        const apiKey = resolveGeminiKey(req.headers['x-gemini-key']);
+        const body = await readJsonBody(req);
+        const data = await polishParagraphs({
+          apiKey,
+          bookTitle: body?.bookTitle,
+          chapterTitle: body?.chapterTitle,
+          paragraphs: body?.paragraphs,
+        });
+        return sendJson(res, 200, data);
+      }
+      if (pathname === '/api/ai/recap') {
+        const apiKey = resolveGeminiKey(req.headers['x-gemini-key']);
+        const body = await readJsonBody(req);
+        const data = await recapStory({
+          apiKey,
+          bookTitle: body?.bookTitle,
+          chapterTitle: body?.chapterTitle,
+          text: body?.text,
+        });
+        return sendJson(res, 200, data);
+      }
+      return sendJson(res, 405, { error: 'Method not allowed' });
+    }
+
+    if (req.method !== 'GET') {
+      return sendJson(res, 405, { error: 'Method not allowed' });
+    }
+
     switch (pathname) {
       case '/api/sources': {
         return sendJson(res, 200, { sources: listSources() }, 'public, max-age=3600');
+      }
+      case '/api/ai/status': {
+        return sendJson(res, 200, { serverKeyConfigured: Boolean(process.env.GEMINI_API_KEY) });
+      }
+      case '/api/switch-source': {
+        const data = await switchSource({
+          from: sp.get('from'),
+          to: sp.get('to'),
+          title: sp.get('title'),
+          chapterNumber: sp.get('number'),
+        });
+        return sendJson(res, 200, data, 'public, max-age=180');
       }
       case '/api/home': {
         const src = getSource(sourceId);

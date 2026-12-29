@@ -11,6 +11,8 @@ import {
 import { listSources, getSource } from '../lib/sources/index.js';
 import * as truyencv from '../lib/sources/truyencv.js';
 import * as truyenfull from '../lib/sources/truyenfull.js';
+import { extractJson, resolveGeminiKey } from '../lib/ai.js';
+import { normalizeTitle, titleScore, extractChapterNumber } from '../lib/switch-source.js';
 
 test('html helpers and validators handle Vietnamese entities and block traversal', () => {
   assert.equal(decodeEntities('T&#226;y M&#244;n Ti&#234;n Tộc'), 'Tây Môn Tiên Tộc');
@@ -138,4 +140,27 @@ test('truyenfull parser extracts book detail chapters and chapter text', () => {
   assert.equal(chap.prev, null);
   assert.equal(chap.next.chapterSlug, 'chuong-2');
   assert.deepEqual(chap.paragraphs, ['Tuyết rơi.']);
+});
+
+test('ai helpers parse fenced JSON and validate Gemini API key', () => {
+  assert.deepEqual(extractJson('{"paragraphs":["a","b"]}'), { paragraphs: ['a', 'b'] });
+  assert.deepEqual(extractJson('```json\n{"realm":"Trúc Cơ"}\n```'), { realm: 'Trúc Cơ' });
+  const prev = process.env.GEMINI_API_KEY;
+  delete process.env.GEMINI_API_KEY;
+  try {
+    assert.throws(() => resolveGeminiKey(''));
+    assert.throws(() => resolveGeminiKey('short'));
+    assert.equal(resolveGeminiKey('AIzaSyA1234567890_abcdefghij'), 'AIzaSyA1234567890_abcdefghij');
+  } finally {
+    if (prev) process.env.GEMINI_API_KEY = prev;
+  }
+});
+
+test('switch-source helpers normalize titles and extract chapter numbers', () => {
+  assert.equal(normalizeTitle('Thần Đạo Đan Tôn (Dịch) [Full]'), 'than dao dan ton');
+  assert.equal(titleScore('Thần Đạo Đan Tôn', 'Than Dao Dan Ton (Full)'), 1);
+  assert.ok(titleScore('Vô Địch Thiên Mệnh', 'Vô Địch Thiên Mệnh - Truyện') >= 0.85);
+  assert.equal(extractChapterNumber('Chương 320: Đại chiến'), 320);
+  assert.equal(extractChapterNumber('chuong-45'), 45);
+  assert.equal(extractChapterNumber('108'), 108);
 });

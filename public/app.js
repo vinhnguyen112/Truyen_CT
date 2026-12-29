@@ -1,3 +1,16 @@
+import * as tts from './tts.js';
+import { downloadChaptersOffline, countOfflineChapters, clearOfflineChapters } from './offline.js';
+import {
+  getUserGeminiKey,
+  setUserGeminiKey,
+  getCachedPolish,
+  polishChapter,
+  getBookNote,
+  saveBookNote,
+  fetchRecap,
+  checkServerAiStatus,
+} from './vip-ai.js';
+
 const STORAGE_KEYS = {
   library: 'tcv_library',
   progress: 'tcv_progress',
@@ -50,6 +63,7 @@ const DEFAULT_SETTINGS = {
   fontSize: 19,
   lineHeight: 1.8,
   font: 'system',
+  infiniteScroll: true,
 };
 
 const appEl = document.getElementById('app');
@@ -63,6 +77,10 @@ let sourcesList = FALLBACK_SOURCES;
 const bookCache = new Map();
 let readerState = null;
 let routeToken = 0;
+let infiniteObserver = null;
+let activeChapObserver = null;
+let ttsBarEl = null;
+let offlineAbort = null;
 
 function readStore(key, fallback) {
   try {
@@ -87,6 +105,10 @@ function sourceName(id) {
 
 function sourceMeta(id) {
   return sourcesList.find((s) => s.id === id) || sourcesList[0];
+}
+
+function otherSourceId(id) {
+  return id === 'truyencv' ? 'truyenfull' : 'truyencv';
 }
 
 function getActiveSource() {
@@ -190,7 +212,7 @@ function saveSettings(partial) {
   return next;
 }
 
-// Safe DOM builder — always textContent for scraped text.
+// Safe DOM builder — always uses textContent for scraped/AI strings.
 function el(tag, props, ...children) {
   const node = document.createElement(tag);
   if (props) {
@@ -263,6 +285,12 @@ function formatViews(n) {
   return `${v} lượt đọc`;
 }
 
+function extractChapterNum(titleOrSlug) {
+  const s = String(titleOrSlug || '').trim();
+  const m = s.match(/ch(?:ương|uong)[\s:-]*(\d+)/i);
+  return m ? Number.parseInt(m[1], 10) : null;
+}
+
 function setActiveTab(name) {
   for (const a of tabbarEl.querySelectorAll('.tab')) {
     a.classList.toggle('active', a.dataset.tab === name);
@@ -275,7 +303,22 @@ function setReaderMode(on) {
   tabbarEl.classList.toggle('hidden', on);
 }
 
+function cleanupReader() {
+  infiniteObserver?.disconnect();
+  infiniteObserver = null;
+  activeChapObserver?.disconnect();
+  activeChapObserver = null;
+  tts.stop();
+  ttsBarEl?.remove();
+  ttsBarEl = null;
+  readerState = null;
+}
+
 function closeOverlay() {
+  if (offlineAbort) {
+    offlineAbort.abort();
+    offlineAbort = null;
+  }
   overlayEl.classList.add('hidden');
   overlayEl.replaceChildren();
 }
@@ -319,13 +362,8 @@ function renderTopbarSources() {
           if (active === s.id) return;
           setActiveSource(s.id);
           const hash = location.hash || '#/home';
-          if (hash.startsWith('#/ranking')) {
-            location.hash = '#/ranking';
-            router();
-          } else {
-            location.hash = '#/home';
-            router();
-          }
+          location.hash = hash.startsWith('#/ranking') ? '#/ranking' : '#/home';
+          router();
         },
       })
     )
@@ -353,12 +391,7 @@ function renderBookRow(item, showSource = false) {
     el(
       'div',
       { class: 'book-row-body' },
-      el(
-        'div',
-        { class: 'book-row-title' },
-        item.title,
-        item.isFull && el('span', { class: 'badge-full', text: 'FULL' })
-      ),
+      el('div', { class: 'book-row-title' }, item.title, item.isFull && el('span', { class: 'badge-full', text: 'FULL' })),
       el(
         'div',
         { class: 'book-row-meta' },
@@ -378,6 +411,269 @@ function buildSectionHead(title, moreHref, moreLabel = 'Xem thêm ›') {
   );
 }
 
+/* ==================== VIP SHEETS ==================== */
+
+async function openAiKeySheet(onSaved) {
+  const serverHasKey = await checkServerAiStatus();
+  const input = el('input', {
+    class: 'key-input',
+    type: 'password',
+    placeholder: 'Dán Gemini API Key (AIza...)',
+    value: getUserGeminiKey(),
+    autocomplete: 'off',
+  });
+  const statusEl = el('div', {
+    class: 'detail-meta',
+    text: serverHasKey
+      ? '✅ Server Vercel đã cấu hình sẵn GEMINI_API_KEY (không cần dán thêm).'
+      : 'Lấy key miễn phí tại Google AI Studio (aistudio.google.com/apikey), lưu cục bộ trên máy này.',
+  });
+
+  overlayEl.replaceChildren(
+    el(
+      'div',
+      { class: 'sheet', role: 'dialog', 'aria-label': 'Cài đặt Gemini AI' },
+      el('div', { class: 'sheet-head' }, el('h2', { text: '✨ Cài đặt Gemini AI Key' }), el('button', { class: 'icon-btn', type: 'button', text: 'Đóng', onClick: closeOverlay })),
+      statusEl,
+      input,
+      el(
+        'div',
+        { class: 'detail-actions', style: 'margin-top:4px' },
+        el('button', {
+          class: 'btn btn-primary',
+          type: 'button',
+          text: 'Lưu Key',
+          onClick() {
+            setUserGeminiKey(input.value);
+            closeOverlay();
+            onSaved?.();
+          },
+        }),
+        el('button', {
+          class: 'btn',
+          type: 'button',
+          text: 'Xóa Key',
+          onClick() {
+            setUserGeminiKey('');
+            input.value = '';
+          },
+        })
+      )
+    )
+  );
+  overlayEl.classList.remove('hidden');
+}
+
+function openOfflineSheet({ source, bookSlug, startChapterSlug, bookTitle }) {
+  const statusEl = el('div', { class: 'detail-meta', text: 'Đang kiểm tra bộ nhớ offline...' });
+  const barTrack = el('div', { class: 'progress-track hidden' });
+  const barFill = el('div', { class: 'progress-fill', style: 'width:0%' });
+  barTrack.appendChild(barFill);
+
+  const stopBtn = el('button', {
+    class: 'btn hidden',
+    type: 'button',
+    text: 'Dừng tải',
+    onClick() {
+      offlineAbort?.abort();
+      offlineAbort = null;
+      stopBtn.classList.add('hidden');
+    },
+  });
+
+  const refreshCount = () => {
+    countOfflineChapters(source, bookSlug).then((n) => {
+      statusEl.textContent = `Đã lưu sẵn ${n} chương trên máy cho "${bookTitle || bookSlug}".`;
+    });
+  };
+  refreshCount();
+
+  async function runDownload(count) {
+    if (!startChapterSlug) {
+      statusEl.textContent = 'Không xác định được chương bắt đầu.';
+      return;
+    }
+    offlineAbort?.abort();
+    offlineAbort = new AbortController();
+    barTrack.classList.remove('hidden');
+    stopBtn.classList.remove('hidden');
+    barFill.style.width = '0%';
+    statusEl.textContent = `Đang tải ${count} chương offline...`;
+
+    try {
+      const res = await downloadChaptersOffline({
+        source,
+        bookSlug,
+        startChapterSlug,
+        count,
+        signal: offlineAbort.signal,
+        onProgress({ done, total, currentTitle }) {
+          barFill.style.width = `${Math.round((done / total) * 100)}%`;
+          statusEl.textContent = `Đã tải ${done}/${total}: ${currentTitle}`;
+        },
+      });
+      statusEl.textContent = `✅ Hoàn tất tải ${res.done} chương offline!`;
+    } catch (err) {
+      statusEl.textContent = err.name === 'AbortError' ? 'Đã dừng tải.' : `Lỗi: ${err.message}`;
+    } finally {
+      offlineAbort = null;
+      stopBtn.classList.add('hidden');
+    }
+  }
+
+  overlayEl.replaceChildren(
+    el(
+      'div',
+      { class: 'sheet', role: 'dialog', 'aria-label': 'Tải chương Offline' },
+      el('div', { class: 'sheet-head' }, el('h2', { text: '✈️ Tải sẵn đọc Offline' }), el('button', { class: 'icon-btn', type: 'button', text: 'Đóng', onClick: closeOverlay })),
+      statusEl,
+      el(
+        'div',
+        { class: 'offline-actions' },
+        [10, 30, 50].map((n) =>
+          el('button', { class: 'btn btn-primary', type: 'button', text: `Tải ${n}`, onClick: () => runDownload(n) })
+        )
+      ),
+      barTrack,
+      stopBtn
+    )
+  );
+  overlayEl.classList.remove('hidden');
+}
+
+function openNotebookSheet({ source, bookSlug, bookTitle, chapterTitle, contextText }) {
+  const note = getBookNote(source, bookSlug) || {};
+  const aiBox = el('div', { style: 'display:flex;flex-direction:column;gap:8px' });
+  const statusEl = el('div', { class: 'detail-meta' });
+
+  function renderAiContent(data) {
+    const cards = [];
+    if (data?.realm) {
+      cards.push(el('div', { class: 'note-card' }, el('h3', { text: 'Cảnh giới hiện tại' }), el('div', { text: data.realm })));
+    }
+    if (data?.summary?.length) {
+      cards.push(
+        el(
+          'div',
+          { class: 'note-card' },
+          el('h3', { text: 'Tóm tắt diễn biến' }),
+          el('ul', null, data.summary.map((line) => el('li', { text: line })))
+        )
+      );
+    }
+    if (data?.characters?.length) {
+      cards.push(
+        el(
+          'div',
+          { class: 'note-card' },
+          el('h3', { text: 'Nhân vật' }),
+          el('ul', null, data.characters.map((c) => el('li', { text: c.role ? `${c.name}: ${c.role}` : c.name })))
+        )
+      );
+    }
+    if (data?.items?.length) {
+      cards.push(
+        el(
+          'div',
+          { class: 'note-card' },
+          el('h3', { text: 'Bảo vật / Công pháp' }),
+          el('ul', null, data.items.map((it) => el('li', { text: it })))
+        )
+      );
+    }
+    aiBox.replaceChildren(...cards);
+  }
+
+  renderAiContent(note);
+
+  const personalInput = el('textarea', {
+    class: 'note-textarea',
+    placeholder: 'Ghi chú riêng của bạn (cảnh giới, tuyến nhân vật, chương hay...)...',
+    value: note.personal || '',
+  });
+  personalInput.value = note.personal || '';
+
+  const aiBtn = el('button', {
+    class: 'btn btn-primary',
+    type: 'button',
+    text: '🧠 Cập nhật tóm tắt bằng AI',
+    async onClick() {
+      if (!contextText) {
+        statusEl.textContent = 'Hãy mở 1 chương truyện để AI có nội dung tóm tắt.';
+        return;
+      }
+      aiBtn.disabled = true;
+      statusEl.textContent = 'AI đang đọc & tóm tắt cốt truyện...';
+      try {
+        const updated = await fetchRecap({ source, bookSlug, bookTitle, chapterTitle, text: contextText });
+        renderAiContent(updated);
+        statusEl.textContent = '✅ Đã cập nhật sổ tay AI!';
+      } catch (err) {
+        statusEl.textContent = err.message;
+        if (/Gemini API Key/i.test(err.message)) {
+          setTimeout(() => openAiKeySheet(), 400);
+        }
+      } finally {
+        aiBtn.disabled = false;
+      }
+    },
+  });
+
+  const saveNoteBtn = el('button', {
+    class: 'btn',
+    type: 'button',
+    text: 'Lưu ghi chú',
+    onClick() {
+      saveBookNote(source, bookSlug, { personal: personalInput.value });
+      statusEl.textContent = '✅ Đã lưu ghi chú cá nhân.';
+    },
+  });
+
+  overlayEl.replaceChildren(
+    el(
+      'div',
+      { class: 'sheet', role: 'dialog', 'aria-label': 'Sổ tay & Nhớ lại cốt truyện' },
+      el('div', { class: 'sheet-head' }, el('h2', { text: '🧠 Sổ tay & Nhớ lại cốt truyện' }), el('button', { class: 'icon-btn', type: 'button', text: 'Đóng', onClick: closeOverlay })),
+      aiBtn,
+      statusEl,
+      aiBox,
+      el('div', { class: 'detail-meta', text: 'Ghi chú cá nhân:' }),
+      personalInput,
+      saveNoteBtn
+    )
+  );
+  overlayEl.classList.remove('hidden');
+}
+
+async function handleSwitchSource({ source, title, chapterTitle, number, statusTarget }) {
+  const target = otherSourceId(source);
+  const num = number || extractChapterNum(chapterTitle) || 0;
+  if (statusTarget) statusTarget.textContent = `Đang tìm "${title}" bên ${sourceName(target)}...`;
+
+  try {
+    const qs = new URLSearchParams({
+      from: source,
+      to: target,
+      title: title || '',
+      number: num ? String(num) : '',
+    });
+    const res = await apiGet(`/api/switch-source?${qs.toString()}`);
+    if (!res.found) {
+      if (statusTarget) statusTarget.textContent = `Không tìm thấy truyện tương ứng bên ${sourceName(target)}.`;
+      return;
+    }
+    if (res.chapterSlug) {
+      location.hash = readHref(res.targetSource, res.bookSlug, res.chapterSlug);
+    } else {
+      location.hash = bookHref(res.targetSource, res.bookSlug);
+    }
+  } catch (err) {
+    if (statusTarget) statusTarget.textContent = `Lỗi nhảy nguồn: ${err.message}`;
+  }
+}
+
+/* ==================== VIEWS ==================== */
+
 async function renderHome(token) {
   setReaderMode(false);
   setActiveTab('home');
@@ -394,37 +690,14 @@ async function renderHome(token) {
     const huyenHuyen = filters.find((f) => /huyền huyễn/i.test(f.name)) || filters[1] || filters[0];
     const page = el('div', { class: 'page' });
 
-    // TruyenCV-style 4-item quick shortcut menu
     page.appendChild(
       el(
         'div',
         { class: 'icon-menu' },
-        el(
-          'a',
-          { class: 'icon-item', href: '#/ranking' },
-          el('span', { class: 'icon-box' }, svgIcon(['M8 21h8', 'M12 17v4', 'M7 4h10v5a5 5 0 0 1-10 0V4z'])),
-          el('span', { text: 'Xếp hạng' })
-        ),
-        tienHiep &&
-          el(
-            'a',
-            { class: 'icon-item', href: `#/list/${src}/${tienHiep.type}/${tienHiep.slug}` },
-            el('span', { class: 'icon-box' }, svgIcon(['M12 2L4 7v6c0 5 3.5 8.5 8 9 4.5-.5 8-4 8-9V7l-8-5z'])),
-            el('span', { text: 'Tiên Hiệp' })
-          ),
-        huyenHuyen &&
-          el(
-            'a',
-            { class: 'icon-item', href: `#/list/${src}/${huyenHuyen.type}/${huyenHuyen.slug}` },
-            el('span', { class: 'icon-box' }, svgIcon(['M13 2L3 14h9l-1 8 10-12h-9l1-8z'])),
-            el('span', { text: 'Huyền Huyễn' })
-          ),
-        el(
-          'a',
-          { class: 'icon-item', href: '#/list/truyenfull/danh-sach/truyen-full' },
-          el('span', { class: 'icon-box' }, svgIcon(['M20 6L9 17l-5-5'])),
-          el('span', { text: 'Truyện Full' })
-        )
+        el('a', { class: 'icon-item', href: '#/ranking' }, el('span', { class: 'icon-box' }, svgIcon(['M8 21h8', 'M12 17v4', 'M7 4h10v5a5 5 0 0 1-10 0V4z'])), el('span', { text: 'Xếp hạng' })),
+        tienHiep && el('a', { class: 'icon-item', href: `#/list/${src}/${tienHiep.type}/${tienHiep.slug}` }, el('span', { class: 'icon-box' }, svgIcon(['M12 2L4 7v6c0 5 3.5 8.5 8 9 4.5-.5 8-4 8-9V7l-8-5z'])), el('span', { text: 'Tiên Hiệp' })),
+        huyenHuyen && el('a', { class: 'icon-item', href: `#/list/${src}/${huyenHuyen.type}/${huyenHuyen.slug}` }, el('span', { class: 'icon-box' }, svgIcon(['M13 2L3 14h9l-1 8 10-12h-9l1-8z'])), el('span', { text: 'Huyền Huyễn' })),
+        el('a', { class: 'icon-item', href: '#/list/truyenfull/danh-sach/truyen-full' }, el('span', { class: 'icon-box' }, svgIcon(['M20 6L9 17l-5-5'])), el('span', { text: 'Truyện Full' }))
       )
     );
 
@@ -458,11 +731,7 @@ async function renderHome(token) {
           'div',
           { class: 'pills' },
           filters.map((f) =>
-            el('a', {
-              class: 'pill',
-              href: `#/list/${encodeURIComponent(src)}/${encodeURIComponent(f.type)}/${encodeURIComponent(f.slug)}`,
-              text: f.name,
-            })
+            el('a', { class: 'pill', href: `#/list/${encodeURIComponent(src)}/${encodeURIComponent(f.type)}/${encodeURIComponent(f.slug)}`, text: f.name })
           )
         )
       );
@@ -482,16 +751,9 @@ async function renderHome(token) {
                 'div',
                 { class: 'latest-main' },
                 el('div', { class: 'latest-title', text: u.title }),
-                el(
-                  'div',
-                  {
-                    class: 'latest-meta',
-                    text: [u.author, u.genres?.map((g) => g.name).join(', ')].filter(Boolean).join(' · ') || sourceName(src),
-                  }
-                )
+                el('div', { class: 'latest-meta', text: [u.author, u.genres?.map((g) => g.name).join(', ')].filter(Boolean).join(' · ') || sourceName(src) })
               ),
-              (u.updatedAt || u.chapterText) &&
-                el('span', { class: 'latest-time', text: u.updatedAt || u.chapterText })
+              (u.updatedAt || u.chapterText) && el('span', { class: 'latest-time', text: u.updatedAt || u.chapterText })
             )
           )
         )
@@ -528,35 +790,8 @@ async function renderRanking(token, tab = 'views', range = 'all_time', pageNum =
     'div',
     { class: 'page' },
     el('div', { class: 'page-header' }, el('h1', { text: 'Bảng xếp hạng' }), el('span', { class: 'source-tag', text: sourceName(src) })),
-    el(
-      'div',
-      { class: 'rank-tabs' },
-      tabs.map((t) =>
-        el('button', {
-          class: `rank-tab${tab === t.id ? ' active' : ''}`,
-          type: 'button',
-          text: t.label,
-          onClick: () => {
-            location.hash = `#/ranking?tab=${t.id}&range=${range}&page=1`;
-          },
-        })
-      )
-    ),
-    src === 'truyencv' &&
-      el(
-        'div',
-        { class: 'pills' },
-        ranges.map((r) =>
-          el('button', {
-            class: `pill${range === r.id ? ' active' : ''}`,
-            type: 'button',
-            text: r.label,
-            onClick: () => {
-              location.hash = `#/ranking?tab=${tab}&range=${r.id}&page=1`;
-            },
-          })
-        )
-      )
+    el('div', { class: 'rank-tabs' }, tabs.map((t) => el('button', { class: `rank-tab${tab === t.id ? ' active' : ''}`, type: 'button', text: t.label, onClick: () => { location.hash = `#/ranking?tab=${t.id}&range=${range}&page=1`; } }))),
+    src === 'truyencv' && el('div', { class: 'pills' }, ranges.map((r) => el('button', { class: `pill${range === r.id ? ' active' : ''}`, type: 'button', text: r.label, onClick: () => { location.hash = `#/ranking?tab=${tab}&range=${r.id}&page=1`; } })))
   );
 
   try {
@@ -586,13 +821,7 @@ async function renderRanking(token, tab = 'views', range = 'all_time', pageNum =
                 'div',
                 { class: 'book-row-body' },
                 el('div', { class: 'book-row-title', text: item.title }),
-                el(
-                  'div',
-                  {
-                    class: 'book-row-meta',
-                    text: metaParts.join(' · ') || item.genres?.slice(0, 2).map((g) => g.name).join(', '),
-                  }
-                )
+                el('div', { class: 'book-row-meta', text: metaParts.join(' · ') || item.genres?.slice(0, 2).map((g) => g.name).join(', ') })
               )
             );
           })
@@ -602,29 +831,12 @@ async function renderRanking(token, tab = 'views', range = 'all_time', pageNum =
         el(
           'div',
           { class: 'pager' },
-          el('button', {
-            class: 'btn',
-            type: 'button',
-            disabled: pageNum <= 1,
-            text: '‹ Trước',
-            onClick: () => {
-              location.hash = `#/ranking?tab=${tab}&range=${range}&page=${pageNum - 1}`;
-            },
-          }),
+          el('button', { class: 'btn', type: 'button', disabled: pageNum <= 1, text: '‹ Trước', onClick: () => { location.hash = `#/ranking?tab=${tab}&range=${range}&page=${pageNum - 1}`; } }),
           el('span', { class: 'pager-info', text: `Trang ${pageNum} / ${data.maxPage || 1}` }),
-          el('button', {
-            class: 'btn btn-primary',
-            type: 'button',
-            disabled: !data.hasNext,
-            text: 'Sau ›',
-            onClick: () => {
-              location.hash = `#/ranking?tab=${tab}&range=${range}&page=${pageNum + 1}`;
-            },
-          })
+          el('button', { class: 'btn btn-primary', type: 'button', disabled: !data.hasNext, text: 'Sau ›', onClick: () => { location.hash = `#/ranking?tab=${tab}&range=${range}&page=${pageNum + 1}`; } })
         )
       );
     }
-
     appEl.replaceChildren(page);
     window.scrollTo(0, 0);
   } catch (err) {
@@ -647,38 +859,14 @@ async function renderList(token, source, type, slug, pageNum = 1) {
     const page = el(
       'div',
       { class: 'page' },
-      el(
-        'div',
-        { class: 'page-header' },
-        el('a', { class: 'icon-btn', href: '#/home', 'aria-label': 'Quay lại' }, svgIcon(['M15 18l-6-6 6-6'])),
-        el('h1', { style: 'flex:1', text: data.heading || slug }),
-        el('span', { class: 'source-tag', text: sourceName(source) })
-      ),
-      data.items?.length
-        ? el('div', { class: 'list' }, data.items.map((item) => renderBookRow({ ...item, source }, false)))
-        : el('div', { class: 'state', text: 'Không có truyện nào.' }),
+      el('div', { class: 'page-header' }, el('a', { class: 'icon-btn', href: '#/home', 'aria-label': 'Quay lại' }, svgIcon(['M15 18l-6-6 6-6'])), el('h1', { style: 'flex:1', text: data.heading || slug }), el('span', { class: 'source-tag', text: sourceName(source) })),
+      data.items?.length ? el('div', { class: 'list' }, data.items.map((item) => renderBookRow({ ...item, source }, false))) : el('div', { class: 'state', text: 'Không có truyện nào.' }),
       el(
         'div',
         { class: 'pager' },
-        el('button', {
-          class: 'btn',
-          type: 'button',
-          disabled: pageNum <= 1,
-          text: '‹ Trước',
-          onClick: () => {
-            location.hash = `#/list/${encodeURIComponent(source)}/${encodeURIComponent(type)}/${encodeURIComponent(slug)}?page=${pageNum - 1}`;
-          },
-        }),
+        el('button', { class: 'btn', type: 'button', disabled: pageNum <= 1, text: '‹ Trước', onClick: () => { location.hash = `#/list/${encodeURIComponent(source)}/${encodeURIComponent(type)}/${encodeURIComponent(slug)}?page=${pageNum - 1}`; } }),
         el('span', { class: 'pager-info', text: `Trang ${pageNum} / ${data.maxPage || pageNum}` }),
-        el('button', {
-          class: 'btn btn-primary',
-          type: 'button',
-          disabled: !data.hasNext,
-          text: 'Sau ›',
-          onClick: () => {
-            location.hash = `#/list/${encodeURIComponent(source)}/${encodeURIComponent(type)}/${encodeURIComponent(slug)}?page=${pageNum + 1}`;
-          },
-        })
+        el('button', { class: 'btn btn-primary', type: 'button', disabled: !data.hasNext, text: 'Sau ›', onClick: () => { location.hash = `#/list/${encodeURIComponent(source)}/${encodeURIComponent(type)}/${encodeURIComponent(slug)}?page=${pageNum + 1}`; } })
       )
     );
     appEl.replaceChildren(page);
@@ -694,88 +882,22 @@ async function renderSearch(token, query = '', source = 'all', pageNum = 1) {
   setActiveTab('search');
   renderTopbarSources();
 
-  const input = el('input', {
-    class: 'search-input',
-    type: 'search',
-    name: 'q',
-    placeholder: 'Tìm tên truyện, tác giả...',
-    value: query,
-    autocomplete: 'off',
-  });
+  const input = el('input', { class: 'search-input', type: 'search', name: 'q', placeholder: 'Tìm tên truyện, tác giả...', value: query, autocomplete: 'off' });
+  const filterBar = el('div', { class: 'pills' }, [
+    el('button', { class: `pill${source === 'all' ? ' active' : ''}`, type: 'button', text: 'Tất cả', onClick: () => { const q = input.value.trim(); location.hash = q ? `#/search?q=${encodeURIComponent(q)}&source=all` : '#/search?source=all'; } }),
+    ...sourcesList.map((s) => el('button', { class: `pill${source === s.id ? ' active' : ''}`, type: 'button', text: s.name, onClick: () => { const q = input.value.trim(); location.hash = q ? `#/search?q=${encodeURIComponent(q)}&source=${s.id}` : `#/search?source=${s.id}`; } })),
+  ]);
 
-  const filterBar = el(
-    'div',
-    { class: 'pills' },
-    [
-      el('button', {
-        class: `pill${source === 'all' ? ' active' : ''}`,
-        type: 'button',
-        text: 'Tất cả',
-        onClick: () => {
-          const q = input.value.trim();
-          location.hash = q ? `#/search?q=${encodeURIComponent(q)}&source=all` : '#/search?source=all';
-        },
-      }),
-      ...sourcesList.map((s) =>
-        el('button', {
-          class: `pill${source === s.id ? ' active' : ''}`,
-          type: 'button',
-          text: s.name,
-          onClick: () => {
-            const q = input.value.trim();
-            location.hash = q
-              ? `#/search?q=${encodeURIComponent(q)}&source=${s.id}`
-              : `#/search?source=${s.id}`;
-          },
-        })
-      ),
-    ]
-  );
-
-  const form = el(
-    'form',
-    {
-      class: 'search-form',
-      onSubmit(e) {
-        e.preventDefault();
-        const q = input.value.trim();
-        if (q) location.hash = `#/search?q=${encodeURIComponent(q)}&source=${encodeURIComponent(source)}`;
-      },
-    },
-    input,
-    el('button', { class: 'btn btn-primary', type: 'submit', text: 'Tìm' })
-  );
-
+  const form = el('form', { class: 'search-form', onSubmit(e) { e.preventDefault(); const q = input.value.trim(); if (q) location.hash = `#/search?q=${encodeURIComponent(q)}&source=${encodeURIComponent(source)}`; } }, input, el('button', { class: 'btn btn-primary', type: 'submit', text: 'Tìm' }));
   const resultsBox = el('div');
-  const page = el(
-    'div',
-    { class: 'page' },
-    el('div', { class: 'page-header' }, el('h1', { text: 'Tìm kiếm & Thể loại' })),
-    form,
-    filterBar,
-    resultsBox
-  );
-  appEl.replaceChildren(page);
+  appEl.replaceChildren(el('div', { class: 'page' }, el('div', { class: 'page-header' }, el('h1', { text: 'Tìm kiếm & Thể loại' })), form, filterBar, resultsBox));
 
   if (!query) {
     const activeSrc = source === 'all' ? getActiveSource() : source;
     const filters = sourceMeta(activeSrc).filters || [];
     if (filters.length) {
       resultsBox.appendChild(buildSectionHead(`Thể loại ${sourceName(activeSrc)}`));
-      resultsBox.appendChild(
-        el(
-          'div',
-          { class: 'genre-grid' },
-          filters.map((f) =>
-            el('a', {
-              class: 'pill',
-              style: 'justify-content:center',
-              href: `#/list/${encodeURIComponent(activeSrc)}/${encodeURIComponent(f.type)}/${encodeURIComponent(f.slug)}`,
-              text: f.name,
-            })
-          )
-        )
-      );
+      resultsBox.appendChild(el('div', { class: 'genre-grid' }, filters.map((f) => el('a', { class: 'pill', style: 'justify-content:center', href: `#/list/${encodeURIComponent(activeSrc)}/${encodeURIComponent(f.type)}/${encodeURIComponent(f.slug)}`, text: f.name }))));
     }
     return;
   }
@@ -785,14 +907,9 @@ async function renderSearch(token, query = '', source = 'all', pageNum = 1) {
     const qs = new URLSearchParams({ q: query, source, page: String(pageNum) });
     const data = await apiGet(`/api/search?${qs.toString()}`);
     if (token !== routeToken) return;
-
     resultsBox.replaceChildren(
       data.items?.length
-        ? el(
-            'div',
-            { class: 'list' },
-            data.items.map((item) => renderBookRow({ ...item, source: item.source || source }, source === 'all'))
-          )
+        ? el('div', { class: 'list' }, data.items.map((item) => renderBookRow({ ...item, source: item.source || source }, source === 'all')))
         : el('div', { class: 'state', text: `Không tìm thấy kết quả cho "${query}".` })
     );
   } catch (err) {
@@ -807,18 +924,10 @@ function renderLibrary() {
   renderTopbarSources();
   const progress = Object.values(getProgressMap()).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
   const saved = getLibrary();
-
   const page = el('div', { class: 'page' }, el('div', { class: 'page-header' }, el('h1', { text: 'Tủ truyện' })));
 
   if (!progress.length && !saved.length) {
-    page.appendChild(
-      el(
-        'div',
-        { class: 'state' },
-        el('div', { text: 'Tủ truyện đang trống.' }),
-        el('a', { class: 'btn btn-primary', href: '#/home', text: 'Khám phá truyện' })
-      )
-    );
+    page.appendChild(el('div', { class: 'state' }, el('div', { text: 'Tủ truyện đang trống.' }), el('a', { class: 'btn btn-primary', href: '#/home', text: 'Khám phá truyện' })));
     appEl.replaceChildren(page);
     return;
   }
@@ -835,33 +944,11 @@ function renderLibrary() {
             { class: 'book-row' },
             el(
               'a',
-              {
-                href: readHref(p.source, p.slug, p.chapterSlug),
-                style: 'display:flex;align-items:center;gap:12px;flex:1;min-width:0',
-              },
+              { href: readHref(p.source, p.slug, p.chapterSlug), style: 'display:flex;align-items:center;gap:12px;flex:1;min-width:0' },
               coverImg(p.cover, p.title),
-              el(
-                'div',
-                { class: 'book-row-body' },
-                el('div', { class: 'book-row-title', text: p.title || p.slug }),
-                el(
-                  'div',
-                  { class: 'book-row-meta' },
-                  el('span', { class: 'source-tag', text: sourceName(p.source) }),
-                  p.chapterTitle || p.chapterSlug
-                )
-              )
+              el('div', { class: 'book-row-body' }, el('div', { class: 'book-row-title', text: p.title || p.slug }), el('div', { class: 'book-row-meta' }, el('span', { class: 'source-tag', text: sourceName(p.source) }), p.chapterTitle || p.chapterSlug))
             ),
-            el('button', {
-              class: 'tiny-btn',
-              type: 'button',
-              'aria-label': 'Xóa khỏi lịch sử',
-              text: '✕',
-              onClick() {
-                removeProgress(p.source, p.slug);
-                renderLibrary();
-              },
-            })
+            el('button', { class: 'tiny-btn', type: 'button', 'aria-label': 'Xóa', text: '✕', onClick() { removeProgress(p.source, p.slug); renderLibrary(); } })
           )
         )
       )
@@ -885,19 +972,14 @@ async function fetchBook(source, slug) {
 }
 
 function buildChapterRows(chapters, source, currentSlug) {
-  if (!chapters.length) {
-    return el('div', { class: 'state', text: 'Không tìm thấy chương phù hợp.' });
-  }
+  if (!chapters.length) return el('div', { class: 'state', text: 'Không tìm thấy chương phù hợp.' });
   return el(
     'div',
     { class: 'chap-list' },
     chapters.map((c) =>
       el(
         'a',
-        {
-          class: `chap-row${currentSlug === c.chapterSlug ? ' current' : ''}`,
-          href: readHref(source, c.bookSlug, c.chapterSlug),
-        },
+        { class: `chap-row${currentSlug === c.chapterSlug ? ' current' : ''}`, href: readHref(source, c.bookSlug, c.chapterSlug) },
         el('span', { class: 'chap-name', text: c.locked ? `🔒 ${c.title}` : c.title }),
         c.createdAt && el('span', { class: 'chap-time', text: c.createdAt })
       )
@@ -916,6 +998,7 @@ async function renderBook(token, source, slug) {
     if (token !== routeToken) return;
 
     const progress = getProgress(source, slug);
+    const startSlug = progress?.chapterSlug || book.firstChapter?.chapterSlug || book.chapters?.[0]?.chapterSlug || '';
     const primaryTarget = progress?.chapterSlug
       ? { bookSlug: slug, chapterSlug: progress.chapterSlug, label: 'Đọc tiếp' }
       : book.firstChapter
@@ -927,14 +1010,11 @@ async function renderBook(token, source, slug) {
       type: 'button',
       text: isSaved(source, slug) ? 'Đã lưu' : 'Lưu tủ',
       onClick() {
-        const nowSaved = toggleSaved({ ...book, source });
-        saveBtn.textContent = nowSaved ? 'Đã lưu' : 'Lưu tủ';
+        saveBtn.textContent = toggleSaved({ ...book, source }) ? 'Đã lưu' : 'Lưu tủ';
       },
     });
 
-    const descEl = book.description
-      ? el('div', { class: 'desc-box desc-clamped', text: book.description })
-      : null;
+    const descEl = book.description ? el('div', { class: 'desc-box desc-clamped', text: book.description }) : null;
     if (descEl) descEl.addEventListener('click', () => descEl.classList.toggle('desc-clamped'));
 
     let chapPage = 1;
@@ -956,17 +1036,10 @@ async function renderBook(token, source, slug) {
           chapPage = Number.parseInt(pageSelect.value, 10) || 1;
           listWrap.replaceChildren(el('div', { class: 'state', text: 'Đang tải danh sách chương...' }));
           try {
-            if (chapPage === 1) {
-              currentChapters = book.chapters || [];
-            } else {
-              const qs = new URLSearchParams({
-                source,
-                slug,
-                bid: book.bookId || slug,
-                page: String(chapPage),
-              });
-              const res = await apiGet(`/api/chapters?${qs.toString()}`);
-              currentChapters = res.chapters || [];
+            if (chapPage === 1) currentChapters = book.chapters || [];
+            else {
+              const qs = new URLSearchParams({ source, slug, bid: book.bookId || slug, page: String(chapPage) });
+              currentChapters = (await apiGet(`/api/chapters?${qs.toString()}`)).chapters || [];
             }
             drawChapters();
           } catch (err) {
@@ -977,13 +1050,7 @@ async function renderBook(token, source, slug) {
       Array.from({ length: totalPages }, (_, i) => el('option', { value: i + 1, text: `Trang ${i + 1} / ${totalPages}` }))
     );
 
-    const chapSearchInput = el('input', {
-      class: 'search-input',
-      type: 'search',
-      placeholder: 'Tìm số hoặc tên chương...',
-      style: 'min-height:40px;font-size:14px',
-    });
-
+    const chapSearchInput = el('input', { class: 'search-input', type: 'search', placeholder: 'Tìm số hoặc tên chương...', style: 'min-height:40px;font-size:14px' });
     const chapSearchForm = el(
       'form',
       {
@@ -992,16 +1059,12 @@ async function renderBook(token, source, slug) {
         async onSubmit(e) {
           e.preventDefault();
           const q = chapSearchInput.value.trim();
-          if (!q) {
-            drawChapters();
-            return;
-          }
+          if (!q) return drawChapters();
           if (sourceMeta(source).hasChapterSearch && book.bookId) {
             listWrap.replaceChildren(el('div', { class: 'state', text: 'Đang tìm chương...' }));
             try {
               const qs = new URLSearchParams({ source, bid: book.bookId, slug, q, page: '1' });
-              const res = await apiGet(`/api/search-chapters?${qs.toString()}`);
-              drawChapters(res.chapters || []);
+              drawChapters((await apiGet(`/api/search-chapters?${qs.toString()}`)).chapters || []);
             } catch (err) {
               listWrap.replaceChildren(el('div', { class: 'state', text: err.message }));
             }
@@ -1015,29 +1078,18 @@ async function renderBook(token, source, slug) {
       el('button', { class: 'btn btn-primary', style: 'min-height:40px', type: 'submit', text: 'Tìm' })
     );
 
-    const sortBtn = el('button', {
-      class: 'btn',
-      style: 'min-height:40px',
-      type: 'button',
-      text: 'Đảo thứ tự',
-      onClick() {
-        reversed = !reversed;
-        drawChapters();
-      },
-    });
-
+    const sortBtn = el('button', { class: 'btn', style: 'min-height:40px', type: 'button', text: 'Đảo thứ tự', onClick() { reversed = !reversed; drawChapters(); } });
     drawChapters();
+
+    const offlineMeta = el('div', { class: 'detail-meta', text: 'Chưa tải chương offline nào.' });
+    countOfflineChapters(source, slug).then((n) => {
+      offlineMeta.textContent = n > 0 ? `Đã lưu sẵn ${n} chương đọc offline trên máy.` : 'Chưa tải chương offline nào.';
+    });
 
     const page = el(
       'div',
       { class: 'page' },
-      el(
-        'div',
-        { class: 'page-header' },
-        el('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Quay lại', onClick: () => history.back() }, svgIcon(['M15 18l-6-6 6-6'])),
-        el('div', { style: 'flex:1' }),
-        el('span', { class: 'source-tag', text: sourceName(source) })
-      ),
+      el('div', { class: 'page-header' }, el('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Quay lại', onClick: () => history.back() }, svgIcon(['M15 18l-6-6 6-6'])), el('div', { style: 'flex:1' }), el('span', { class: 'source-tag', text: sourceName(source) })),
       el(
         'div',
         { class: 'detail-card' },
@@ -1052,46 +1104,30 @@ async function renderBook(token, source, slug) {
             book.author && el('div', { class: 'detail-meta', text: `Tác giả: ${book.author}` }),
             book.chapterCount > 0 && el('div', { class: 'detail-meta', text: `Số chương: ${book.chapterCount}` }),
             book.status && el('div', { class: 'detail-meta', text: `Trạng thái: ${book.status}` }),
-            book.genres?.length > 0 &&
-              el(
-                'div',
-                { class: 'detail-genres' },
-                book.genres.slice(0, 5).map((g) =>
-                  g.slug
-                    ? el('a', { class: 'genre-chip', href: `#/list/${source}/the-loai/${g.slug}`, text: g.name })
-                    : el('span', { class: 'genre-chip', text: g.name })
-                )
-              )
+            book.genres?.length > 0 && el('div', { class: 'detail-genres' }, book.genres.slice(0, 5).map((g) => (g.slug ? el('a', { class: 'genre-chip', href: `#/list/${source}/the-loai/${g.slug}`, text: g.name }) : el('span', { class: 'genre-chip', text: g.name }))))
           )
         ),
+        el('div', { class: 'detail-actions' }, primaryTarget && el('a', { class: 'btn btn-primary', href: readHref(source, primaryTarget.bookSlug, primaryTarget.chapterSlug), text: primaryTarget.label }), saveBtn),
         el(
           'div',
-          { class: 'detail-actions' },
-          primaryTarget &&
-            el('a', {
-              class: 'btn btn-primary',
-              href: readHref(source, primaryTarget.bookSlug, primaryTarget.chapterSlug),
-              text: primaryTarget.label,
-            }),
-          saveBtn
-        ),
-        book.lastChapter &&
+          { class: 'detail-sub-actions' },
+          book.firstChapter && el('a', { class: 'btn', href: readHref(source, book.firstChapter.bookSlug, book.firstChapter.chapterSlug), text: 'Chương 1' }),
+          el('button', { class: 'btn', type: 'button', text: '🧠 Sổ tay', onClick: () => openNotebookSheet({ source, bookSlug: slug, bookTitle: book.title, contextText: book.description || '' }) })
+        )
+      ),
+      startSlug &&
+        el(
+          'div',
+          { class: 'offline-box' },
+          offlineMeta,
           el(
             'div',
-            { class: 'detail-sub-actions' },
-            book.firstChapter &&
-              el('a', {
-                class: 'btn',
-                href: readHref(source, book.firstChapter.bookSlug, book.firstChapter.chapterSlug),
-                text: 'Chương 1',
-              }),
-            el('a', {
-              class: 'btn',
-              href: readHref(source, book.lastChapter.bookSlug, book.lastChapter.chapterSlug),
-              text: 'Mới nhất',
-            })
+            { class: 'offline-actions' },
+            el('button', { class: 'btn', type: 'button', text: '✈️ Tải 10', onClick: () => openOfflineSheet({ source, bookSlug: slug, startChapterSlug: startSlug, bookTitle: book.title }) }),
+            el('button', { class: 'btn', type: 'button', text: '✈️ Tải 30', onClick: () => openOfflineSheet({ source, bookSlug: slug, startChapterSlug: startSlug, bookTitle: book.title }) }),
+            el('button', { class: 'btn', type: 'button', text: '✈️ Tải 50', onClick: () => openOfflineSheet({ source, bookSlug: slug, startChapterSlug: startSlug, bookTitle: book.title }) })
           )
-      ),
+        ),
       descEl,
       buildSectionHead('Danh sách chương'),
       chapSearchForm,
@@ -1107,6 +1143,8 @@ async function renderBook(token, source, slug) {
   }
 }
 
+/* ==================== SETTINGS & DRAWER ==================== */
+
 function openSettingsSheet() {
   let s = getSettings();
   const sizeVal = el('span', { class: 'stepper-val', text: `${s.fontSize}px` });
@@ -1120,8 +1158,7 @@ function openSettingsSheet() {
       text: t.label,
       onClick() {
         s = saveSettings({ theme: key });
-        for (const b of swatchBtns) b.classList.remove('active');
-        swatchBtns[Object.keys(THEMES).indexOf(key)].classList.add('active');
+        swatchBtns.forEach((b, i) => b.classList.toggle('active', Object.keys(THEMES)[i] === key));
       },
     })
   );
@@ -1149,73 +1186,41 @@ function openSettingsSheet() {
     },
   });
 
+  const infBtn = el('button', {
+    class: `btn${s.infiniteScroll ? ' btn-primary' : ''}`,
+    type: 'button',
+    text: s.infiniteScroll ? 'Đang bật' : 'Đang tắt',
+    onClick() {
+      s = saveSettings({ infiniteScroll: !s.infiniteScroll });
+      infBtn.classList.toggle('btn-primary', s.infiniteScroll);
+      infBtn.textContent = s.infiniteScroll ? 'Đang bật' : 'Đang tắt';
+    },
+  });
+
   overlayEl.replaceChildren(
     el(
       'div',
       { class: 'sheet', role: 'dialog', 'aria-label': 'Cài đặt đọc' },
-      el('div', { class: 'sheet-head' }, el('h2', { text: 'Giao diện đọc' }), el('button', { class: 'icon-btn', type: 'button', text: 'Đóng', onClick: closeOverlay })),
+      el('div', { class: 'sheet-head' }, el('h2', { text: 'Giao diện & VIP' }), el('button', { class: 'icon-btn', type: 'button', text: 'Đóng', onClick: closeOverlay })),
       el('div', { class: 'setting-row' }, el('span', { class: 'setting-label', text: 'Màu nền' }), el('div', { class: 'theme-swatches' }, swatchBtns)),
+      el('div', { class: 'setting-row' }, el('span', { class: 'setting-label', text: 'Cỡ chữ' }), el('div', { class: 'stepper' }, el('button', { class: 'btn', type: 'button', text: 'A−', onClick() { const n = Math.max(15, s.fontSize - 1); s = saveSettings({ fontSize: n }); sizeVal.textContent = `${n}px`; } }), sizeVal, el('button', { class: 'btn', type: 'button', text: 'A+', onClick() { const n = Math.min(26, s.fontSize + 1); s = saveSettings({ fontSize: n }); sizeVal.textContent = `${n}px`; } }))),
+      el('div', { class: 'setting-row' }, el('span', { class: 'setting-label', text: 'Giãn dòng' }), el('div', { class: 'stepper' }, el('button', { class: 'btn', type: 'button', text: '−', onClick() { const n = Math.max(1.5, Number((s.lineHeight - 0.1).toFixed(2))); s = saveSettings({ lineHeight: n }); lhVal.textContent = n.toFixed(2); } }), lhVal, el('button', { class: 'btn', type: 'button', text: '+', onClick() { const n = Math.min(2.1, Number((s.lineHeight + 0.1).toFixed(2))); s = saveSettings({ lineHeight: n }); lhVal.textContent = n.toFixed(2); } }))),
+      el('div', { class: 'setting-row' }, el('span', { class: 'setting-label', text: 'Phông chữ' }), el('div', { class: 'stepper' }, fontSystemBtn, fontSerifBtn)),
+      el('div', { class: 'setting-row' }, el('span', { class: 'setting-label', text: 'Cuộn vô tận' }), el('div', { class: 'stepper' }, infBtn)),
       el(
         'div',
-        { class: 'setting-row' },
-        el('span', { class: 'setting-label', text: 'Cỡ chữ' }),
-        el(
-          'div',
-          { class: 'stepper' },
-          el('button', {
-            class: 'btn',
-            type: 'button',
-            text: 'A−',
-            onClick() {
-              const next = Math.max(15, s.fontSize - 1);
-              s = saveSettings({ fontSize: next });
-              sizeVal.textContent = `${next}px`;
-            },
-          }),
-          sizeVal,
-          el('button', {
-            class: 'btn',
-            type: 'button',
-            text: 'A+',
-            onClick() {
-              const next = Math.min(26, s.fontSize + 1);
-              s = saveSettings({ fontSize: next });
-              sizeVal.textContent = `${next}px`;
-            },
-          })
-        )
-      ),
-      el(
-        'div',
-        { class: 'setting-row' },
-        el('span', { class: 'setting-label', text: 'Giãn dòng' }),
-        el(
-          'div',
-          { class: 'stepper' },
-          el('button', {
-            class: 'btn',
-            type: 'button',
-            text: '−',
-            onClick() {
-              const next = Math.max(1.5, Number((s.lineHeight - 0.1).toFixed(2)));
-              s = saveSettings({ lineHeight: next });
-              lhVal.textContent = next.toFixed(2);
-            },
-          }),
-          lhVal,
-          el('button', {
-            class: 'btn',
-            type: 'button',
-            text: '+',
-            onClick() {
-              const next = Math.min(2.1, Number((s.lineHeight + 0.1).toFixed(2)));
-              s = saveSettings({ lineHeight: next });
-              lhVal.textContent = next.toFixed(2);
-            },
-          })
-        )
-      ),
-      el('div', { class: 'setting-row' }, el('span', { class: 'setting-label', text: 'Phông chữ' }), el('div', { class: 'stepper' }, fontSystemBtn, fontSerifBtn))
+        { class: 'detail-sub-actions' },
+        el('button', { class: 'btn btn-primary', type: 'button', text: '✨ Cài đặt AI Key', onClick: () => openAiKeySheet() }),
+        el('button', {
+          class: 'btn',
+          type: 'button',
+          text: 'Xóa cache offline',
+          async onClick() {
+            await clearOfflineChapters();
+            closeOverlay();
+          },
+        })
+      )
     )
   );
   overlayEl.classList.remove('hidden');
@@ -1226,13 +1231,7 @@ async function openChapterDrawer(source, bookSlug, currentChapterSlug) {
   const controls = el('div', { class: 'chapter-tools hidden' });
 
   overlayEl.replaceChildren(
-    el(
-      'div',
-      { class: 'sheet', role: 'dialog', 'aria-label': 'Mục lục' },
-      el('div', { class: 'sheet-head' }, el('h2', { text: 'Mục lục' }), el('button', { class: 'icon-btn', type: 'button', text: 'Đóng', onClick: closeOverlay })),
-      controls,
-      body
-    )
+    el('div', { class: 'sheet', role: 'dialog', 'aria-label': 'Mục lục' }, el('div', { class: 'sheet-head' }, el('h2', { text: 'Mục lục' }), el('button', { class: 'icon-btn', type: 'button', text: 'Đóng', onClick: closeOverlay })), controls, body)
   );
   overlayEl.classList.remove('hidden');
 
@@ -1243,16 +1242,7 @@ async function openChapterDrawer(source, bookSlug, currentChapterSlug) {
     function renderItems(chapters) {
       body.replaceChildren(
         ...chapters.map((c) =>
-          el(
-            'a',
-            {
-              class: `chap-row${c.chapterSlug === currentChapterSlug ? ' current' : ''}`,
-              href: readHref(source, c.bookSlug, c.chapterSlug),
-              onClick: closeOverlay,
-            },
-            el('span', { class: 'chap-name', text: c.locked ? `🔒 ${c.title}` : c.title }),
-            c.createdAt && el('span', { class: 'chap-time', text: c.createdAt })
-          )
+          el('a', { class: `chap-row${c.chapterSlug === currentChapterSlug ? ' current' : ''}`, href: readHref(source, c.bookSlug, c.chapterSlug), onClick: closeOverlay }, el('span', { class: 'chap-name', text: c.locked ? `🔒 ${c.title}` : c.title }), c.createdAt && el('span', { class: 'chap-time', text: c.createdAt }))
         )
       );
       body.scrollTop = 0;
@@ -1268,8 +1258,7 @@ async function openChapterDrawer(source, bookSlug, currentChapterSlug) {
             body.replaceChildren(el('div', { class: 'state', text: 'Đang tải...' }));
             try {
               const qs = new URLSearchParams({ source, slug: bookSlug, bid: book.bookId || bookSlug, page: String(p) });
-              const items = p === 1 ? book.chapters || [] : (await apiGet(`/api/chapters?${qs.toString()}`)).chapters || [];
-              renderItems(items);
+              renderItems(p === 1 ? book.chapters || [] : (await apiGet(`/api/chapters?${qs.toString()}`)).chapters || []);
             } catch (err) {
               body.replaceChildren(el('div', { class: 'state', text: err.message }));
             }
@@ -1285,6 +1274,99 @@ async function openChapterDrawer(source, bookSlug, currentChapterSlug) {
   } catch (err) {
     body.replaceChildren(el('div', { class: 'state', text: err.message }));
   }
+}
+
+/* ==================== READER (ALL 6 SUPER VIP FEATURES) ==================== */
+
+const TTS_RATES = [0.8, 1.0, 1.1, 1.3, 1.5, 1.8, 2.0];
+const TIMER_MODES = ['off', '15', '30', '60', 'chapter'];
+const TIMER_LABELS = { off: '⏱ Tắt', 15: '⏱ 15p', 30: '⏱ 30p', 60: '⏱ 60p', chapter: '⏱ Hết ch.' };
+
+function formatCountdown(sec) {
+  if (!sec) return '';
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+function launchTts(chapState) {
+  if (!tts.isSupported()) {
+    alert('Trình duyệt này chưa hỗ trợ đọc giọng nói (TTS).');
+    return;
+  }
+  const pNodes = [...chapState.bodyEl.querySelectorAll('p')];
+  if (!pNodes.length) return;
+  const texts = chapState.usePolished && chapState.polished ? chapState.polished : chapState.chap.paragraphs;
+
+  const playBtn = el('button', { class: 'tts-btn primary', type: 'button', text: '⏸', onClick: () => tts.togglePause() });
+  const rateBtn = el('button', {
+    class: 'tts-btn',
+    type: 'button',
+    text: `${tts.getState().rate}x`,
+    onClick() {
+      const cur = tts.getState().rate;
+      const idx = TTS_RATES.indexOf(cur);
+      tts.setRate(TTS_RATES[(idx + 1) % TTS_RATES.length]);
+    },
+  });
+  const timerBtn = el('button', {
+    class: 'tts-btn',
+    type: 'button',
+    text: TIMER_LABELS[tts.getState().timerMode] || '⏱ Tắt',
+    onClick() {
+      const cur = tts.getState().timerMode;
+      const idx = TIMER_MODES.indexOf(cur);
+      tts.setTimer(TIMER_MODES[(idx + 1) % TIMER_MODES.length]);
+    },
+  });
+  const metaEl = el('span', { class: 'tts-meta', text: chapState.chap.chapterTitle || '' });
+
+  ttsBarEl?.remove();
+  ttsBarEl = el(
+    'div',
+    { class: 'tts-bar' },
+    el('button', { class: 'tts-btn', type: 'button', text: '‹', 'aria-label': 'Đoạn trước', onClick: () => tts.step(-1) }),
+    playBtn,
+    el('button', { class: 'tts-btn', type: 'button', text: '›', 'aria-label': 'Đoạn sau', onClick: () => tts.step(1) }),
+    metaEl,
+    rateBtn,
+    timerBtn,
+    el('button', { class: 'tts-btn', type: 'button', text: '✕', 'aria-label': 'Tắt nghe', onClick: () => { tts.stop(); ttsBarEl?.remove(); ttsBarEl = null; } })
+  );
+  document.body.appendChild(ttsBarEl);
+
+  const highlight = (idx) => {
+    for (const p of document.querySelectorAll('.reader-body p.speaking')) p.classList.remove('speaking');
+    if (idx >= 0 && pNodes[idx]) {
+      pNodes[idx].classList.add('speaking');
+      pNodes[idx].scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  };
+
+  tts.start({
+    paragraphs: texts,
+    startIndex: 0,
+    onIndexChange: highlight,
+    onStateChange(st) {
+      playBtn.textContent = st.paused ? '▶' : '⏸';
+      rateBtn.textContent = `${st.rate}x`;
+      timerBtn.textContent = st.remainingSec > 0 ? `⏱ ${formatCountdown(st.remainingSec)}` : (TIMER_LABELS[st.timerMode] || '⏱ Tắt');
+      metaEl.textContent = st.total ? `${st.index + 1}/${st.total} · ${chapState.chap.chapterTitle || ''}` : '';
+      if (!st.active && ttsBarEl) {
+        ttsBarEl.remove();
+        ttsBarEl = null;
+      }
+    },
+    onEndChapter() {
+      const next = chapState.chap.next;
+      if (next && readerState) {
+        location.hash = readHref(readerState.source, next.bookSlug, next.chapterSlug);
+        // Auto-resume TTS happens if user taps Nghe again (iOS Safari restricts silent autoplay after navigation).
+      } else {
+        tts.stop();
+      }
+    },
+  });
 }
 
 let scrollSaveTimer = null;
@@ -1317,51 +1399,81 @@ window.addEventListener('keydown', (e) => {
 });
 
 async function renderReader(token, source, bookSlug, chapterSlug) {
+  cleanupReader();
   setReaderMode(true);
   closeOverlay();
-  readerState = null;
   showLoading(`Đang tải chương từ ${sourceName(source)}...`);
 
   try {
     const qs = new URLSearchParams({ source, book: bookSlug, chapter: chapterSlug });
-    const chap = await apiGet(`/api/chapter?${qs.toString()}`);
+    const firstChap = await apiGet(`/api/chapter?${qs.toString()}`);
     if (token !== routeToken) return;
 
     const prevEntry = getProgress(source, bookSlug);
     const cachedBook = bookCache.get(bookKey(source, bookSlug));
     const shouldRestoreScroll = prevEntry?.chapterSlug === chapterSlug && prevEntry.scrollY > 80;
+    const loadedSlugs = new Set([chapterSlug]);
+    const loadedChapters = [];
 
-    saveProgress({
-      source,
-      slug: bookSlug,
-      title: chap.bookTitle || cachedBook?.title || prevEntry?.title || bookSlug,
-      cover: cachedBook?.cover || prevEntry?.cover || '',
-      chapterSlug,
-      chapterTitle: chap.chapterTitle || chapterSlug,
-      scrollY: shouldRestoreScroll ? prevEntry.scrollY : 0,
-    });
+    const setActiveChapter = (chap) => {
+      readerState = {
+        source,
+        bookSlug,
+        chapterSlug: chap.chapterSlug,
+        bookTitle: chap.bookTitle || cachedBook?.title || prevEntry?.title || bookSlug,
+        chapterTitle: chap.chapterTitle || chap.chapterSlug,
+        prev: chap.prev,
+        next: chap.next,
+      };
+      hudTitle.textContent = readerState.bookTitle;
+      saveProgress({
+        source,
+        slug: bookSlug,
+        title: readerState.bookTitle,
+        cover: cachedBook?.cover || prevEntry?.cover || '',
+        chapterSlug: chap.chapterSlug,
+        chapterTitle: readerState.chapterTitle,
+        scrollY: chap.chapterSlug === chapterSlug && shouldRestoreScroll ? prevEntry.scrollY : 0,
+      });
+      if (location.hash !== readHref(source, bookSlug, chap.chapterSlug)) {
+        history.replaceState(null, '', readHref(source, bookSlug, chap.chapterSlug));
+      }
+      if (chap.next) {
+        const nextQs = new URLSearchParams({ source, book: chap.next.bookSlug, chapter: chap.next.chapterSlug });
+        fetch(`/api/chapter?${nextQs.toString()}`).catch(() => {});
+      }
+    };
 
-    readerState = { source, bookSlug, chapterSlug, prev: chap.prev, next: chap.next };
-
+    const hudTitle = el('div', { class: 'hud-top-title', text: firstChap.bookTitle || firstChap.chapterTitle });
     let hudVisible = false;
     const hudTop = el(
       'div',
       { class: 'hud-top hud-hidden-top' },
       el('a', { class: 'icon-btn', href: bookHref(source, bookSlug), 'aria-label': 'Về trang truyện' }, svgIcon(['M15 18l-6-6 6-6'])),
-      el('div', { class: 'hud-top-title', text: chap.bookTitle || chap.chapterTitle }),
-      el('button', { class: 'icon-btn', type: 'button', text: 'Mục lục', onClick: () => openChapterDrawer(source, bookSlug, chapterSlug) }),
+      hudTitle,
+      el('button', { class: 'icon-btn', type: 'button', text: 'Mục lục', onClick: () => openChapterDrawer(source, bookSlug, readerState?.chapterSlug || chapterSlug) }),
       el('button', { class: 'icon-btn', type: 'button', text: 'Aa', onClick: openSettingsSheet })
     );
 
     const hudBottom = el(
       'div',
       { class: 'hud-bottom hud-hidden-bottom' },
-      chap.prev
-        ? el('a', { class: 'btn', href: readHref(source, chap.prev.bookSlug, chap.prev.chapterSlug), text: '‹ Chương trước' })
-        : el('button', { class: 'btn', type: 'button', disabled: true, text: '‹ Chương trước' }),
-      chap.next
-        ? el('a', { class: 'btn btn-primary', href: readHref(source, chap.next.bookSlug, chap.next.chapterSlug), text: 'Chương sau ›' })
-        : el('button', { class: 'btn', type: 'button', disabled: true, text: 'Hết chương' })
+      el('button', {
+        class: 'btn',
+        type: 'button',
+        text: '‹ Chương trước',
+        onClick() {
+          if (readerState?.prev) location.hash = readHref(source, readerState.prev.bookSlug, readerState.prev.chapterSlug);
+        },
+      }),
+      el('button', {
+        class: 'btn btn-primary',
+        type: 'button',
+        text: 'Chương sau ›',
+        onClick() {
+          if (readerState?.next) location.hash = readHref(source, readerState.next.bookSlug, readerState.next.chapterSlug);
+        },
+      })
     );
 
     function setHud(show) {
@@ -1370,51 +1482,245 @@ async function renderReader(token, source, bookSlug, chapterSlug) {
       hudBottom.classList.toggle('hud-hidden-bottom', !show);
     }
 
-    const bodyEl = el(
+    const containerEl = el('div');
+
+    function buildChapterBlock(chap, isFirst) {
+      const chapState = {
+        chap,
+        polished: getCachedPolish(source, bookSlug, chap.chapterSlug),
+        usePolished: false,
+        bodyEl: el('div', { class: 'reader-body' }),
+      };
+      if (chapState.polished) chapState.usePolished = true;
+      loadedChapters.push(chapState);
+
+      const renderParagraphs = () => {
+        const list = chapState.usePolished && chapState.polished ? chapState.polished : (chap.paragraphs || []);
+        chapState.bodyEl.replaceChildren(
+          ...(list.length ? list.map((p) => el('p', { text: p })) : [el('div', { class: 'state', text: 'Chương này không có nội dung hoặc đang bị khóa VIP.' })])
+        );
+      };
+      renderParagraphs();
+
+      const statusNote = el('div', { class: 'detail-meta', style: 'margin:-6px 0 10px' });
+      const polishBtn = el('button', {
+        class: `vip-chip${chapState.usePolished ? ' active' : ''}`,
+        type: 'button',
+        text: chapState.usePolished ? '✨ Bản gốc' : '✨ Dịch mượt',
+        async onClick() {
+          if (chapState.polished) {
+            chapState.usePolished = !chapState.usePolished;
+            polishBtn.classList.toggle('active', chapState.usePolished);
+            polishBtn.textContent = chapState.usePolished ? '✨ Bản gốc' : '✨ Dịch mượt';
+            renderParagraphs();
+            return;
+          }
+          if (!chap.paragraphs?.length) return;
+          polishBtn.disabled = true;
+          try {
+            const res = await polishChapter({
+              source,
+              bookSlug,
+              chapterSlug: chap.chapterSlug,
+              bookTitle: chap.bookTitle || readerState?.bookTitle,
+              chapterTitle: chap.chapterTitle,
+              paragraphs: chap.paragraphs,
+              onProgress(i, total) {
+                statusNote.textContent = `AI đang làm mượt phần ${i}/${total}...`;
+              },
+            });
+            chapState.polished = res;
+            chapState.usePolished = true;
+            polishBtn.classList.add('active');
+            polishBtn.textContent = '✨ Bản gốc';
+            statusNote.textContent = '✅ Đã dịch mượt bằng Gemini AI & lưu cache.';
+            renderParagraphs();
+          } catch (err) {
+            statusNote.textContent = err.message;
+            if (/Gemini API Key/i.test(err.message)) {
+              setTimeout(() => openAiKeySheet(), 400);
+            }
+          } finally {
+            polishBtn.disabled = false;
+          }
+        },
+      });
+
+      const toolbar = el(
+        'div',
+        { class: 'vip-toolbar' },
+        polishBtn,
+        el('button', {
+          class: 'vip-chip',
+          type: 'button',
+          text: '🧠 Nhớ lại',
+          onClick() {
+            const recentText = loadedChapters
+              .slice(-2)
+              .map((c) => `${c.chap.chapterTitle}\n${(c.chap.paragraphs || []).join('\n')}`)
+              .join('\n\n');
+            openNotebookSheet({
+              source,
+              bookSlug,
+              bookTitle: chap.bookTitle || readerState?.bookTitle,
+              chapterTitle: chap.chapterTitle,
+              contextText: recentText,
+            });
+          },
+        }),
+        el('button', { class: 'vip-chip', type: 'button', text: '🎧 Nghe', onClick: () => launchTts(chapState) }),
+        el('button', {
+          class: 'vip-chip',
+          type: 'button',
+          text: `🔗 Sang ${sourceName(otherSourceId(source))}`,
+          onClick: () =>
+            handleSwitchSource({
+              source,
+              title: chap.bookTitle || cachedBook?.title || prevEntry?.title || bookSlug,
+              chapterTitle: chap.chapterTitle,
+              number: chap.number,
+              statusTarget: statusNote,
+            }),
+        }),
+        el('button', {
+          class: 'vip-chip',
+          type: 'button',
+          text: '✈️ Offline',
+          onClick: () =>
+            openOfflineSheet({
+              source,
+              bookSlug,
+              startChapterSlug: chap.chapterSlug,
+              bookTitle: chap.bookTitle || readerState?.bookTitle,
+            }),
+        })
+      );
+
+      const isPossiblyLocked = (chap.paragraphs || []).length <= 2;
+      const vipBanner = isPossiblyLocked
+        ? el(
+            'div',
+            { class: 'vip-banner' },
+            el('div', { text: `🔒 Chương này có vẻ ngắn hoặc bị khóa VIP bên ${sourceName(source)}.` }),
+            el('button', {
+              class: 'btn btn-primary',
+              type: 'button',
+              text: `🔗 Thử đọc bên ${sourceName(otherSourceId(source))}`,
+              onClick: () =>
+                handleSwitchSource({
+                  source,
+                  title: chap.bookTitle || cachedBook?.title || prevEntry?.title || bookSlug,
+                  chapterTitle: chap.chapterTitle,
+                  number: chap.number,
+                  statusTarget: statusNote,
+                }),
+            })
+          )
+        : null;
+
+      const section = el(
+        'section',
+        { class: 'chap-block', 'data-chap-slug': chap.chapterSlug },
+        !isFirst && el('div', { class: 'infinite-divider' }, el('span', { class: 'source-tag', text: 'Chương tiếp' })),
+        el(
+          'header',
+          { class: 'reader-head' },
+          el('div', { class: 'reader-book' }, el('span', { class: 'source-tag', text: sourceName(source) }), chap.bookTitle || bookSlug),
+          el('h1', { class: 'reader-title', text: chap.chapterTitle || chap.chapterSlug })
+        ),
+        toolbar,
+        statusNote,
+        vipBanner,
+        chapState.bodyEl
+      );
+      section._chap = chap;
+      return section;
+    }
+
+    const firstSection = buildChapterBlock(firstChap, true);
+    containerEl.appendChild(firstSection);
+
+    const endNav = el(
       'div',
-      { class: 'reader-body' },
-      chap.paragraphs?.length
-        ? chap.paragraphs.map((p) => el('p', { text: p }))
-        : el('div', { class: 'state', text: 'Không tìm thấy nội dung chương này.' })
+      { class: 'reader-nav-end' },
+      firstChap.prev
+        ? el('a', { class: 'btn btn-primary', href: readHref(source, firstChap.prev.bookSlug, firstChap.prev.chapterSlug), text: '‹ Trước' })
+        : el('button', { class: 'btn', type: 'button', disabled: true, text: '‹ Trước' }),
+      el('button', { class: 'btn', type: 'button', text: 'Mục lục', onClick: () => openChapterDrawer(source, bookSlug, readerState?.chapterSlug || chapterSlug) }),
+      firstChap.next
+        ? el('a', { class: 'btn btn-primary', href: readHref(source, firstChap.next.bookSlug, firstChap.next.chapterSlug), text: 'Sau ›' })
+        : el('button', { class: 'btn', type: 'button', disabled: true, text: 'Hết' })
     );
+
+    const sentinel = el('div', { class: 'infinite-sentinel' });
 
     const surface = el(
       'article',
       {
         class: 'reader-surface',
         onClick(e) {
-          if (e.target.closest('a, button')) return;
+          if (e.target.closest('a, button, input, textarea, select')) return;
           const sel = window.getSelection();
           if (sel && String(sel).length > 0) return;
           setHud(!hudVisible);
         },
       },
-      el(
-        'header',
-        { class: 'reader-head' },
-        el('div', { class: 'reader-book' }, el('span', { class: 'source-tag', text: sourceName(source) }), chap.bookTitle || bookSlug),
-        el('h1', { class: 'reader-title', text: chap.chapterTitle || chapterSlug })
-      ),
-      bodyEl,
-      el(
-        'div',
-        { class: 'reader-nav-end' },
-        chap.prev
-          ? el('a', { class: 'btn btn-primary', href: readHref(source, chap.prev.bookSlug, chap.prev.chapterSlug), text: '‹ Trước' })
-          : el('button', { class: 'btn', type: 'button', disabled: true, text: '‹ Trước' }),
-        el('button', { class: 'btn', type: 'button', text: 'Mục lục', onClick: () => openChapterDrawer(source, bookSlug, chapterSlug) }),
-        chap.next
-          ? el('a', { class: 'btn btn-primary', href: readHref(source, chap.next.bookSlug, chap.next.chapterSlug), text: 'Sau ›' })
-          : el('button', { class: 'btn', type: 'button', disabled: true, text: 'Hết' })
-      )
+      containerEl,
+      sentinel,
+      endNav
     );
 
     appEl.replaceChildren(hudTop, surface, hudBottom);
+    setActiveChapter(firstChap);
     window.scrollTo(0, shouldRestoreScroll ? prevEntry.scrollY : 0);
 
-    if (chap.next) {
-      const nextQs = new URLSearchParams({ source, book: chap.next.bookSlug, chapter: chap.next.chapterSlug });
-      fetch(`/api/chapter?${nextQs.toString()}`).catch(() => {});
+    // Track which chapter block is currently in view while infinite-scrolling.
+    activeChapObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting && entry.target._chap && entry.target._chap.chapterSlug !== readerState?.chapterSlug) {
+            setActiveChapter(entry.target._chap);
+          }
+        }
+      },
+      { rootMargin: '-35% 0px -55% 0px', threshold: 0 }
+    );
+    activeChapObserver.observe(firstSection);
+
+    // Infinite scroll appends the next chapter seamlessly.
+    let loadingMore = false;
+    let tailChap = firstChap;
+    const loadNextInline = async () => {
+      if (!getSettings().infiniteScroll || loadingMore || !tailChap?.next || token !== routeToken) return;
+      const nextSlug = tailChap.next.chapterSlug;
+      if (loadedSlugs.has(nextSlug)) return;
+      loadingMore = true;
+      sentinel.textContent = 'Đang nối chương tiếp theo...';
+      try {
+        const nqs = new URLSearchParams({ source, book: tailChap.next.bookSlug, chapter: nextSlug });
+        const nextData = await apiGet(`/api/chapter?${nqs.toString()}`);
+        if (token !== routeToken) return;
+        loadedSlugs.add(nextSlug);
+        tailChap = nextData;
+        const sec = buildChapterBlock(nextData, false);
+        containerEl.appendChild(sec);
+        activeChapObserver?.observe(sec);
+        sentinel.textContent = nextData.next ? '' : '— Đã tới chương cuối hiện có —';
+      } catch {
+        sentinel.textContent = '';
+      } finally {
+        loadingMore = false;
+      }
+    };
+
+    if (getSettings().infiniteScroll && firstChap.next) {
+      infiniteObserver = new IntersectionObserver(
+        (entries) => {
+          if (entries.some((e) => e.isIntersecting)) loadNextInline();
+        },
+        { rootMargin: '600px 0px' }
+      );
+      infiniteObserver.observe(sentinel);
     }
   } catch (err) {
     if (token !== routeToken) return;
@@ -1422,10 +1728,12 @@ async function renderReader(token, source, bookSlug, chapterSlug) {
   }
 }
 
+/* ==================== ROUTER ==================== */
+
 function router() {
   const token = ++routeToken;
   closeOverlay();
-  readerState = null;
+  cleanupReader();
 
   let hash = location.hash || '';
   if (!hash || hash === '#') {

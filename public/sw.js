@@ -1,10 +1,13 @@
-const SHELL_CACHE = 'mr-shell-v5';
+const SHELL_CACHE = 'mr-shell-v6';
 const CHAP_CACHE = 'mr-chapters-v1';
 const SHELL_ASSETS = [
   '/',
   '/index.html',
   '/style.css',
   '/app.js',
+  '/tts.js',
+  '/offline.js',
+  '/vip-ai.js',
   '/manifest.json',
   '/icon-180.png',
 ];

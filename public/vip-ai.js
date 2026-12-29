@@ -1,0 +1,135 @@
+const KEY_STORAGE = 'tcv_gemini_key';
+const POLISH_STORAGE = 'tcv_polish_cache';
+const NOTES_STORAGE = 'tcv_notes';
+const MAX_POLISH_CACHE = 15;
+
+function readJson(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJson(key, val) {
+  try {
+    localStorage.setItem(key, JSON.stringify(val));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+export function getUserGeminiKey() {
+  try {
+    return localStorage.getItem(KEY_STORAGE) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setUserGeminiKey(key) {
+  try {
+    const v = String(key || '').trim();
+    if (v) localStorage.setItem(KEY_STORAGE, v);
+    else localStorage.removeItem(KEY_STORAGE);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function polishCacheKey(source, bookSlug, chapterSlug) {
+  return `${source}:${bookSlug}:${chapterSlug}`;
+}
+
+export function getCachedPolish(source, bookSlug, chapterSlug) {
+  const map = readJson(POLISH_STORAGE, {});
+  return map[polishCacheKey(source, bookSlug, chapterSlug)]?.paragraphs || null;
+}
+
+function setCachedPolish(source, bookSlug, chapterSlug, paragraphs) {
+  const map = readJson(POLISH_STORAGE, {});
+  const k = polishCacheKey(source, bookSlug, chapterSlug);
+  map[k] = { paragraphs, ts: Date.now() };
+  const keys = Object.keys(map);
+  if (keys.length > MAX_POLISH_CACHE) {
+    keys.sort((a, b) => (map[a].ts || 0) - (map[b].ts || 0));
+    for (const old of keys.slice(0, keys.length - MAX_POLISH_CACHE)) delete map[old];
+  }
+  writeJson(POLISH_STORAGE, map);
+}
+
+function aiHeaders() {
+  const headers = { 'Content-Type': 'application/json' };
+  const key = getUserGeminiKey();
+  if (key) headers['x-gemini-key'] = key;
+  return headers;
+}
+
+export async function polishChapter({ source, bookSlug, chapterSlug, bookTitle, chapterTitle, paragraphs, onProgress }) {
+  const cached = getCachedPolish(source, bookSlug, chapterSlug);
+  if (cached) return cached;
+
+  const chunkSize = 35;
+  const totalChunks = Math.ceil(paragraphs.length / chunkSize);
+  const result = [];
+
+  for (let i = 0; i < totalChunks; i++) {
+    onProgress?.(i + 1, totalChunks);
+    const slice = paragraphs.slice(i * chunkSize, (i + 1) * chunkSize);
+    const res = await fetch('/api/ai/polish', {
+      method: 'POST',
+      headers: aiHeaders(),
+      body: JSON.stringify({ bookTitle, chapterTitle, paragraphs: slice }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data?.error || `Lỗi AI (${res.status})`);
+    result.push(...(data.paragraphs || slice));
+  }
+
+  setCachedPolish(source, bookSlug, chapterSlug, result);
+  return result;
+}
+
+export function getBookNote(source, bookSlug) {
+  const map = readJson(NOTES_STORAGE, {});
+  return map[`${source}:${bookSlug}`] || null;
+}
+
+export function saveBookNote(source, bookSlug, note) {
+  const map = readJson(NOTES_STORAGE, {});
+  map[`${source}:${bookSlug}`] = {
+    ...(map[`${source}:${bookSlug}`] || {}),
+    ...note,
+    updatedAt: Date.now(),
+  };
+  writeJson(NOTES_STORAGE, map);
+  return map[`${source}:${bookSlug}`];
+}
+
+export async function fetchRecap({ source, bookSlug, bookTitle, chapterTitle, text }) {
+  const res = await fetch('/api/ai/recap', {
+    method: 'POST',
+    headers: aiHeaders(),
+    body: JSON.stringify({ bookTitle, chapterTitle, text }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data?.error || `Lỗi AI (${res.status})`);
+  return saveBookNote(source, bookSlug, {
+    summary: data.summary || [],
+    realm: data.realm || '',
+    characters: data.characters || [],
+    items: data.items || [],
+    chapterTitle: chapterTitle || '',
+  });
+}
+
+export async function checkServerAiStatus() {
+  try {
+    const r = await fetch('/api/ai/status');
+    const d = await r.json();
+    return Boolean(d?.serverKeyConfigured);
+  } catch {
+    return false;
+  }
+}
