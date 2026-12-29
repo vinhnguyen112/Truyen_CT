@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'mr-shell-v6';
+const SHELL_CACHE = 'mr-shell-v7';
 const CHAP_CACHE = 'mr-chapters-v1';
 const SHELL_ASSETS = [
   '/',

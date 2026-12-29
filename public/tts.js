@@ -19,7 +19,7 @@ function pickVietnameseVoice() {
     || null;
 }
 
-async function requestWakeLock() {
+export async function acquireWakeLock() {
   try {
     if ('wakeLock' in navigator && document.visibilityState === 'visible') {
       wakeLock = await navigator.wakeLock.request('screen');
@@ -29,7 +29,7 @@ async function requestWakeLock() {
   }
 }
 
-function releaseWakeLock() {
+export function releaseWakeLock() {
   if (wakeLock) {
     wakeLock.release().catch(() => {});
     wakeLock = null;
@@ -95,7 +95,7 @@ export function isSupported() {
   return 'speechSynthesis' in window;
 }
 
-export function start({ paragraphs: list, startIndex = 0, onIndexChange, onEndChapter, onStateChange }) {
+export function start({ paragraphs: list, startIndex = 0, onIndexChange, onEndChapter, onStateChange, preserveTimer = false }) {
   if (!isSupported() || !list?.length) return false;
   window.speechSynthesis.cancel();
   runId += 1;
@@ -104,7 +104,11 @@ export function start({ paragraphs: list, startIndex = 0, onIndexChange, onEndCh
   paragraphs = list;
   index = Math.max(0, Math.min(startIndex, list.length - 1));
   callbacks = { onIndexChange, onEndChapter, onStateChange };
-  requestWakeLock();
+  if (!preserveTimer) {
+    clearSleepTimer();
+    timerMode = 'off';
+  }
+  acquireWakeLock();
   speakCurrent(runId);
   return true;
 }
@@ -114,7 +118,7 @@ export function togglePause() {
   if (paused) {
     paused = false;
     runId += 1;
-    requestWakeLock();
+    acquireWakeLock();
     speakCurrent(runId);
   } else {
     paused = true;

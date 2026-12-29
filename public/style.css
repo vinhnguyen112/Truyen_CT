@@ -1317,3 +1317,22 @@ button, input, select {
   color: var(--text);
   font-size: 13.5px;
 }
+
+.read-progress {
+  position: fixed;
+  top: 0;
+  left: 0;
+  height: 2.5px;
+  width: 0%;
+  background: var(--accent);
+  z-index: 55;
+  pointer-events: none;
+  transition: width 0.08s linear;
+}
+
+.file-label {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}

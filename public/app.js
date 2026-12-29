@@ -80,6 +80,9 @@ let routeToken = 0;
 let infiniteObserver = null;
 let activeChapObserver = null;
 let ttsBarEl = null;
+let autoScrollBarEl = null;
+let autoScrollState = null;
+let progressBarEl = null;
 let offlineAbort = null;
 
 function readStore(key, fallback) {
@@ -303,11 +306,22 @@ function setReaderMode(on) {
   tabbarEl.classList.toggle('hidden', on);
 }
 
+function stopAutoScroll() {
+  if (autoScrollState?.rafId) cancelAnimationFrame(autoScrollState.rafId);
+  autoScrollState = null;
+  autoScrollBarEl?.remove();
+  autoScrollBarEl = null;
+  if (!tts.getState().active) tts.releaseWakeLock();
+}
+
 function cleanupReader() {
   infiniteObserver?.disconnect();
   infiniteObserver = null;
   activeChapObserver?.disconnect();
   activeChapObserver = null;
+  progressBarEl?.remove();
+  progressBarEl = null;
+  stopAutoScroll();
   tts.stop();
   ttsBarEl?.remove();
   ttsBarEl = null;
@@ -464,7 +478,7 @@ async function openAiKeySheet(onSaved) {
   overlayEl.classList.remove('hidden');
 }
 
-function openOfflineSheet({ source, bookSlug, startChapterSlug, bookTitle }) {
+function openOfflineSheet({ source, bookSlug, startChapterSlug, bookTitle, autoStartCount = 0, onDone }) {
   const statusEl = el('div', { class: 'detail-meta', text: 'Đang kiểm tra bộ nhớ offline...' });
   const barTrack = el('div', { class: 'progress-track hidden' });
   const barFill = el('div', { class: 'progress-fill', style: 'width:0%' });
@@ -486,7 +500,7 @@ function openOfflineSheet({ source, bookSlug, startChapterSlug, bookTitle }) {
       statusEl.textContent = `Đã lưu sẵn ${n} chương trên máy cho "${bookTitle || bookSlug}".`;
     });
   };
-  refreshCount();
+  if (!autoStartCount) refreshCount();
 
   async function runDownload(count) {
     if (!startChapterSlug) {
@@ -513,6 +527,7 @@ function openOfflineSheet({ source, bookSlug, startChapterSlug, bookTitle }) {
         },
       });
       statusEl.textContent = `✅ Hoàn tất tải ${res.done} chương offline!`;
+      onDone?.();
     } catch (err) {
       statusEl.textContent = err.name === 'AbortError' ? 'Đã dừng tải.' : `Lỗi: ${err.message}`;
     } finally {
@@ -536,6 +551,129 @@ function openOfflineSheet({ source, bookSlug, startChapterSlug, bookTitle }) {
       ),
       barTrack,
       stopBtn
+    )
+  );
+  overlayEl.classList.remove('hidden');
+  if (autoStartCount > 0) runDownload(autoStartCount);
+}
+
+function buildBackupPayload() {
+  // Never export Gemini API key.
+  return {
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    library: readStore(STORAGE_KEYS.library, []),
+    progress: readStore(STORAGE_KEYS.progress, {}),
+    notes: readStore('tcv_notes', {}),
+    settings: readStore(STORAGE_KEYS.settings, DEFAULT_SETTINGS),
+  };
+}
+
+function restoreBackupPayload(rawText) {
+  let data;
+  try {
+    data = JSON.parse(rawText);
+  } catch {
+    throw new Error('Dữ liệu JSON không hợp lệ.');
+  }
+  if (!data || typeof data !== 'object' || (!Array.isArray(data.library) && typeof data.progress !== 'object')) {
+    throw new Error('File/mã sao lưu không đúng định dạng.');
+  }
+  if (Array.isArray(data.library)) writeStore(STORAGE_KEYS.library, data.library);
+  if (data.progress && typeof data.progress === 'object') writeStore(STORAGE_KEYS.progress, data.progress);
+  if (data.notes && typeof data.notes === 'object') writeStore('tcv_notes', data.notes);
+  if (data.settings && typeof data.settings === 'object') {
+    writeStore(STORAGE_KEYS.settings, data.settings);
+    applySettings(getSettings());
+  }
+}
+
+function openBackupSheet() {
+  const statusEl = el('div', {
+    class: 'detail-meta',
+    text: 'Sao lưu Tủ truyện, chương đang đọc, ghi chú & giao diện (không gồm Gemini API Key).',
+  });
+  const pasteArea = el('textarea', {
+    class: 'note-textarea',
+    placeholder: 'Dán mã sao lưu JSON vào đây để khôi phục...',
+  });
+
+  const fileInput = el('input', {
+    type: 'file',
+    accept: '.json,application/json',
+    class: 'hidden',
+    async onChange() {
+      const f = fileInput.files?.[0];
+      if (!f) return;
+      try {
+        restoreBackupPayload(await f.text());
+        statusEl.textContent = '✅ Đã khôi phục dữ liệu từ file!';
+        renderLibrary();
+      } catch (err) {
+        statusEl.textContent = err.message;
+      }
+      fileInput.value = '';
+    },
+  });
+
+  const exportFileBtn = el('button', {
+    class: 'btn btn-primary',
+    type: 'button',
+    text: '⬇️ Tải file .json',
+    onClick() {
+      const json = JSON.stringify(buildBackupPayload(), null, 2);
+      const blob = new Blob([json], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `truyencv-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      statusEl.textContent = '✅ Đã tạo file sao lưu.';
+    },
+  });
+
+  const copyBtn = el('button', {
+    class: 'btn',
+    type: 'button',
+    text: '📋 Copy mã',
+    async onClick() {
+      const json = JSON.stringify(buildBackupPayload());
+      pasteArea.value = json;
+      try {
+        await navigator.clipboard.writeText(json);
+        statusEl.textContent = '✅ Đã copy mã sao lưu vào bộ nhớ tạm!';
+      } catch {
+        statusEl.textContent = 'Đã xuất mã vào ô bên dưới, hãy chọn tất cả và copy.';
+      }
+    },
+  });
+
+  const restoreTextBtn = el('button', {
+    class: 'btn btn-primary',
+    type: 'button',
+    text: 'Khôi phục từ mã',
+    onClick() {
+      try {
+        restoreBackupPayload(pasteArea.value);
+        statusEl.textContent = '✅ Đã khôi phục thành công!';
+        renderLibrary();
+      } catch (err) {
+        statusEl.textContent = err.message;
+      }
+    },
+  });
+
+  overlayEl.replaceChildren(
+    el(
+      'div',
+      { class: 'sheet', role: 'dialog', 'aria-label': 'Sao lưu và khôi phục' },
+      el('div', { class: 'sheet-head' }, el('h2', { text: '💾 Sao lưu / Khôi phục' }), el('button', { class: 'icon-btn', type: 'button', text: 'Đóng', onClick: closeOverlay })),
+      statusEl,
+      el('div', { class: 'detail-sub-actions' }, exportFileBtn, copyBtn),
+      el('label', { class: 'btn file-label' }, '📂 Chọn file .json để khôi phục', fileInput),
+      pasteArea,
+      restoreTextBtn
     )
   );
   overlayEl.classList.remove('hidden');
@@ -924,7 +1062,16 @@ function renderLibrary() {
   renderTopbarSources();
   const progress = Object.values(getProgressMap()).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
   const saved = getLibrary();
-  const page = el('div', { class: 'page' }, el('div', { class: 'page-header' }, el('h1', { text: 'Tủ truyện' })));
+  const page = el(
+    'div',
+    { class: 'page' },
+    el(
+      'div',
+      { class: 'page-header' },
+      el('h1', { style: 'flex:1', text: 'Tủ truyện' }),
+      el('button', { class: 'btn', style: 'min-height:36px;padding:0 12px;font-size:13px', type: 'button', text: '💾 Sao lưu', onClick: openBackupSheet })
+    )
+  );
 
   if (!progress.length && !saved.length) {
     page.appendChild(el('div', { class: 'state' }, el('div', { text: 'Tủ truyện đang trống.' }), el('a', { class: 'btn btn-primary', href: '#/home', text: 'Khám phá truyện' })));
@@ -1082,9 +1229,12 @@ async function renderBook(token, source, slug) {
     drawChapters();
 
     const offlineMeta = el('div', { class: 'detail-meta', text: 'Chưa tải chương offline nào.' });
-    countOfflineChapters(source, slug).then((n) => {
-      offlineMeta.textContent = n > 0 ? `Đã lưu sẵn ${n} chương đọc offline trên máy.` : 'Chưa tải chương offline nào.';
-    });
+    const refreshOfflineMeta = () => {
+      countOfflineChapters(source, slug).then((n) => {
+        offlineMeta.textContent = n > 0 ? `Đã lưu sẵn ${n} chương đọc offline trên máy.` : 'Chưa tải chương offline nào.';
+      });
+    };
+    refreshOfflineMeta();
 
     const page = el(
       'div',
@@ -1123,9 +1273,21 @@ async function renderBook(token, source, slug) {
           el(
             'div',
             { class: 'offline-actions' },
-            el('button', { class: 'btn', type: 'button', text: '✈️ Tải 10', onClick: () => openOfflineSheet({ source, bookSlug: slug, startChapterSlug: startSlug, bookTitle: book.title }) }),
-            el('button', { class: 'btn', type: 'button', text: '✈️ Tải 30', onClick: () => openOfflineSheet({ source, bookSlug: slug, startChapterSlug: startSlug, bookTitle: book.title }) }),
-            el('button', { class: 'btn', type: 'button', text: '✈️ Tải 50', onClick: () => openOfflineSheet({ source, bookSlug: slug, startChapterSlug: startSlug, bookTitle: book.title }) })
+            [10, 30, 50].map((n) =>
+              el('button', {
+                class: 'btn',
+                type: 'button',
+                text: `✈️ Tải ${n}`,
+                onClick: () => openOfflineSheet({
+                  source,
+                  bookSlug: slug,
+                  startChapterSlug: startSlug,
+                  bookTitle: book.title,
+                  autoStartCount: n,
+                  onDone: refreshOfflineMeta,
+                }),
+              })
+            )
           )
         ),
       descEl,
@@ -1289,11 +1451,74 @@ function formatCountdown(sec) {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
-function launchTts(chapState) {
+const SCROLL_SPEEDS = [
+  { label: 'Chậm', pxPerSec: 25 },
+  { label: 'Vừa', pxPerSec: 45 },
+  { label: 'Nhanh', pxPerSec: 75 },
+];
+
+function startAutoScroll() {
+  tts.stop();
+  ttsBarEl?.remove();
+  ttsBarEl = null;
+  stopAutoScroll();
+
+  const state = { paused: false, speedIdx: 1, lastTs: 0, rafId: 0 };
+  autoScrollState = state;
+  tts.acquireWakeLock();
+
+  const playBtn = el('button', {
+    class: 'tts-btn primary',
+    type: 'button',
+    text: '⏸',
+    onClick() {
+      state.paused = !state.paused;
+      playBtn.textContent = state.paused ? '▶' : '⏸';
+      if (state.paused) tts.releaseWakeLock();
+      else {
+        state.lastTs = 0;
+        tts.acquireWakeLock();
+      }
+    },
+  });
+  const speedBtn = el('button', {
+    class: 'tts-btn',
+    type: 'button',
+    text: SCROLL_SPEEDS[state.speedIdx].label,
+    onClick() {
+      state.speedIdx = (state.speedIdx + 1) % SCROLL_SPEEDS.length;
+      speedBtn.textContent = SCROLL_SPEEDS[state.speedIdx].label;
+    },
+  });
+
+  autoScrollBarEl = el(
+    'div',
+    { class: 'tts-bar' },
+    playBtn,
+    el('span', { class: 'tts-meta', text: 'Tự động cuộn (giữ màn hình sáng)' }),
+    speedBtn,
+    el('button', { class: 'tts-btn', type: 'button', text: '✕', 'aria-label': 'Tắt tự cuộn', onClick: stopAutoScroll })
+  );
+  document.body.appendChild(autoScrollBarEl);
+
+  const tick = (ts) => {
+    if (autoScrollState !== state) return;
+    if (!state.paused && state.lastTs) {
+      const dt = Math.min((ts - state.lastTs) / 1000, 0.1);
+      window.scrollBy(0, SCROLL_SPEEDS[state.speedIdx].pxPerSec * dt);
+    }
+    state.lastTs = ts;
+    state.rafId = requestAnimationFrame(tick);
+  };
+  state.rafId = requestAnimationFrame(tick);
+}
+
+function launchTts(chapState, { preserveTimer = false, onNeedNextChapter } = {}) {
   if (!tts.isSupported()) {
     alert('Trình duyệt này chưa hỗ trợ đọc giọng nói (TTS).');
     return;
   }
+  stopAutoScroll();
   const pNodes = [...chapState.bodyEl.querySelectorAll('p')];
   if (!pNodes.length) return;
   const texts = chapState.usePolished && chapState.polished ? chapState.polished : chapState.chap.paragraphs;
@@ -1346,6 +1571,7 @@ function launchTts(chapState) {
   tts.start({
     paragraphs: texts,
     startIndex: 0,
+    preserveTimer,
     onIndexChange: highlight,
     onStateChange(st) {
       playBtn.textContent = st.paused ? '▶' : '⏸';
@@ -1357,16 +1583,32 @@ function launchTts(chapState) {
         ttsBarEl = null;
       }
     },
-    onEndChapter() {
-      const next = chapState.chap.next;
-      if (next && readerState) {
-        location.hash = readHref(readerState.source, next.bookSlug, next.chapterSlug);
-        // Auto-resume TTS happens if user taps Nghe again (iOS Safari restricts silent autoplay after navigation).
-      } else {
-        tts.stop();
+    async onEndChapter() {
+      // Seamlessly chain into the next inline chapter so iOS Safari doesn't block audio on URL navigation.
+      if (onNeedNextChapter) {
+        const nextState = await onNeedNextChapter(chapState);
+        if (nextState) {
+          launchTts(nextState, { preserveTimer: true, onNeedNextChapter });
+          return;
+        }
       }
+      tts.stop();
     },
   });
+}
+
+function updateReadProgressBar() {
+  if (!progressBarEl || !readerState) return;
+  const activeBlock = document.querySelector(`.chap-block[data-chap-slug="${CSS.escape(readerState.chapterSlug)}"]`);
+  if (activeBlock) {
+    const rect = activeBlock.getBoundingClientRect();
+    const total = Math.max(1, rect.height - window.innerHeight * 0.4);
+    const pct = Math.max(0, Math.min(100, ((-rect.top + window.innerHeight * 0.2) / total) * 100));
+    progressBarEl.style.width = `${pct.toFixed(1)}%`;
+    return;
+  }
+  const docTotal = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
+  progressBarEl.style.width = `${Math.max(0, Math.min(100, (window.scrollY / docTotal) * 100)).toFixed(1)}%`;
 }
 
 let scrollSaveTimer = null;
@@ -1374,6 +1616,7 @@ window.addEventListener(
   'scroll',
   () => {
     if (!readerState) return;
+    updateReadProgressBar();
     clearTimeout(scrollSaveTimer);
     const snap = readerState;
     scrollSaveTimer = setTimeout(() => {
@@ -1483,6 +1726,43 @@ async function renderReader(token, source, bookSlug, chapterSlug) {
     }
 
     const containerEl = el('div');
+    let loadingMore = false;
+    let tailChap = firstChap;
+    let sentinel = null;
+
+    const loadNextInline = async (force = false) => {
+      if ((!force && !getSettings().infiniteScroll) || loadingMore || !tailChap?.next || token !== routeToken) return null;
+      const nextSlug = tailChap.next.chapterSlug;
+      const existing = loadedChapters.find((c) => c.chap.chapterSlug === nextSlug);
+      if (existing) return existing;
+      if (loadedSlugs.has(nextSlug)) return null;
+      loadingMore = true;
+      if (sentinel) sentinel.textContent = 'Đang nối chương tiếp theo...';
+      try {
+        const nqs = new URLSearchParams({ source, book: tailChap.next.bookSlug, chapter: nextSlug });
+        const nextData = await apiGet(`/api/chapter?${nqs.toString()}`);
+        if (token !== routeToken) return null;
+        loadedSlugs.add(nextSlug);
+        tailChap = nextData;
+        const sec = buildChapterBlock(nextData, false);
+        containerEl.appendChild(sec);
+        activeChapObserver?.observe(sec);
+        if (sentinel) sentinel.textContent = nextData.next ? '' : '— Đã tới chương cuối hiện có —';
+        return loadedChapters[loadedChapters.length - 1] || null;
+      } catch {
+        if (sentinel) sentinel.textContent = '';
+        return null;
+      } finally {
+        loadingMore = false;
+      }
+    };
+
+    const getOrLoadNextChapState = async (curState) => {
+      const idx = loadedChapters.indexOf(curState);
+      if (idx >= 0 && loadedChapters[idx + 1]) return loadedChapters[idx + 1];
+      if (!curState.chap?.next) return null;
+      return loadNextInline(true);
+    };
 
     function buildChapterBlock(chap, isFirst) {
       const chapState = {
@@ -1568,7 +1848,18 @@ async function renderReader(token, source, bookSlug, chapterSlug) {
             });
           },
         }),
-        el('button', { class: 'vip-chip', type: 'button', text: '🎧 Nghe', onClick: () => launchTts(chapState) }),
+        el('button', {
+          class: 'vip-chip',
+          type: 'button',
+          text: '🎧 Nghe',
+          onClick: () => launchTts(chapState, { onNeedNextChapter: getOrLoadNextChapState }),
+        }),
+        el('button', {
+          class: 'vip-chip',
+          type: 'button',
+          text: '📜 Tự cuộn',
+          onClick: startAutoScroll,
+        }),
         el('button', {
           class: 'vip-chip',
           type: 'button',
@@ -1652,7 +1943,7 @@ async function renderReader(token, source, bookSlug, chapterSlug) {
         : el('button', { class: 'btn', type: 'button', disabled: true, text: 'Hết' })
     );
 
-    const sentinel = el('div', { class: 'infinite-sentinel' });
+    sentinel = el('div', { class: 'infinite-sentinel' });
 
     const surface = el(
       'article',
@@ -1670,9 +1961,11 @@ async function renderReader(token, source, bookSlug, chapterSlug) {
       endNav
     );
 
-    appEl.replaceChildren(hudTop, surface, hudBottom);
+    progressBarEl = el('div', { class: 'read-progress' });
+    appEl.replaceChildren(progressBarEl, hudTop, surface, hudBottom);
     setActiveChapter(firstChap);
     window.scrollTo(0, shouldRestoreScroll ? prevEntry.scrollY : 0);
+    updateReadProgressBar();
 
     // Track which chapter block is currently in view while infinite-scrolling.
     activeChapObserver = new IntersectionObserver(
@@ -1686,32 +1979,6 @@ async function renderReader(token, source, bookSlug, chapterSlug) {
       { rootMargin: '-35% 0px -55% 0px', threshold: 0 }
     );
     activeChapObserver.observe(firstSection);
-
-    // Infinite scroll appends the next chapter seamlessly.
-    let loadingMore = false;
-    let tailChap = firstChap;
-    const loadNextInline = async () => {
-      if (!getSettings().infiniteScroll || loadingMore || !tailChap?.next || token !== routeToken) return;
-      const nextSlug = tailChap.next.chapterSlug;
-      if (loadedSlugs.has(nextSlug)) return;
-      loadingMore = true;
-      sentinel.textContent = 'Đang nối chương tiếp theo...';
-      try {
-        const nqs = new URLSearchParams({ source, book: tailChap.next.bookSlug, chapter: nextSlug });
-        const nextData = await apiGet(`/api/chapter?${nqs.toString()}`);
-        if (token !== routeToken) return;
-        loadedSlugs.add(nextSlug);
-        tailChap = nextData;
-        const sec = buildChapterBlock(nextData, false);
-        containerEl.appendChild(sec);
-        activeChapObserver?.observe(sec);
-        sentinel.textContent = nextData.next ? '' : '— Đã tới chương cuối hiện có —';
-      } catch {
-        sentinel.textContent = '';
-      } finally {
-        loadingMore = false;
-      }
-    };
 
     if (getSettings().infiniteScroll && firstChap.next) {
       infiniteObserver = new IntersectionObserver(
